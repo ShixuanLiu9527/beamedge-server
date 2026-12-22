@@ -816,7 +816,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - `get_array_config` 在 `params.array_config` 中返回当前保存的文件内容 (schema 与 `configs/array_config.json` 相同). 服务器升级进行中仍允许调用.
 - `set_array_config` 接收 `params.array_config` 完整 JSON 对象, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 并原子写入 `configs/array_config.json`. 不会重启正在运行的波束形成器; 结果包含 `"effective":"next_start"`. `beam_forming_array` schema 见 `configs/array_config.json`.
-- `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (也接受 JSON 布尔值, 缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
+- `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
 
 ### 13.2 FIR 配置
 

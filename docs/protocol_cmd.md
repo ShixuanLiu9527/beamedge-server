@@ -814,7 +814,7 @@ The new model takes effect after the server restarts (`restart_required` is `"1"
 
 - `get_array_config` returns the current saved file content in `params.array_config` (same JSON schema as `configs/array_config.json`). It is allowed while a server update is active.
 - `set_array_config` accepts `params.array_config` with the full JSON object, validates the array geometry with the same `BeamFormingArray` rules used at startup, and atomically writes `configs/array_config.json`. The running beamformer is not restarted; the result contains `"effective":"next_start"`. See `configs/array_config.json` for the `beam_forming_array` schema.
-- `beam_forming_array.info.mirror` accepts `"true"` or `"false"` (JSON boolean is also accepted; default `"false"`). When `"true"`, the 16 ADC channels are mirrored (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`) to compensate for a flipped ribbon cable. Array element positions, steering vectors, predelay and FIR coefficients use the mirrored mapping without changing each element's `adc-channel` entry in the config file; `no_bf` raw channel selection remains in hardware ADC channel order.
+- `beam_forming_array.info.mirror` accepts `"true"` or `"false"` (default `"false"`). When `"true"`, the 16 ADC channels are mirrored (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`) to compensate for a flipped ribbon cable. Array element positions, steering vectors, predelay and FIR coefficients use the mirrored mapping without changing each element's `adc-channel` entry in the config file; `no_bf` raw channel selection remains in hardware ADC channel order.
 
 ### 13.2 FIR Configuration
 
