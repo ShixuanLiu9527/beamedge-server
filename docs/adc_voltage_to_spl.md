@@ -19,6 +19,7 @@ the extension used by the current FFT/covariance scan pipeline.
 - `sensitivity-at-1kHz-dB`: signed microphone sensitivity in dB re 1 V/Pa RMS at 1 kHz.
 - `op-amp-gain`: overall linear voltage gain from the microphone output to the ADC measurement point, in V/V.
 - `voltage_samples`: instantaneous ADC voltages in volts at that measurement point.
+- For backward compatibility with configs written before these fields existed, if either field is absent from `beam_forming_array.info`, the server uses the defaults `"-42.0"` and `"92.92"`. When present, the strings must parse as finite numbers and `op-amp-gain` must be positive.
 
 ## 2. Formula
 

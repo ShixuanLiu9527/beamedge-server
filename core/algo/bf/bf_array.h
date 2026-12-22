@@ -79,12 +79,16 @@ namespace beamedge
      */
     class BeamFormingArrayBase
     {
+    public:
+        static constexpr double DEFAULT_SENSITIVITY_AT_1KHZ_DB = -42.0; /* fallback for configs without SPL calibration, dB re 1 V/Pa RMS */
+        static constexpr double DEFAULT_OP_AMP_GAIN = 92.92;            /* fallback for configs without SPL calibration, V/V */
+
     protected:
         aligned_vector<BeamFormingElement> element_array;
         double max_element_position_error = 0.0; /* all elements share the same position error radius, unit: m */
-        double sensitivity_at_1khz_db = 0.0;     /* microphone sensitivity at 1 kHz, unit: dB re 1 V/Pa RMS */
-        double op_amp_gain = 1.0;                /* linear voltage gain from microphone to ADC, unit: V/V */
-        bool mirror = false;                     /* true: reverse hardware channel order for a flipped ribbon cable */
+        double sensitivity_at_1khz_db = DEFAULT_SENSITIVITY_AT_1KHZ_DB; /* microphone sensitivity at 1 kHz, unit: dB re 1 V/Pa RMS */
+        double op_amp_gain = DEFAULT_OP_AMP_GAIN;                       /* linear voltage gain from microphone to ADC, unit: V/V */
+        bool mirror = false;                                            /* true: reverse hardware channel order for a flipped ribbon cable */
 
     public:
         BeamFormingArrayBase() = default;
@@ -96,8 +100,11 @@ namespace beamedge
          *
          * @note Elements are sorted by ADC channel (A1..A8, B1..B8) after loading,
          * @note and the file must contain every ADC channel exactly once.
-         * @note info requires "sensitivity-at-1kHz-dB" and positive "op-amp-gain"
-         * @note (strings) for SPL calibration.
+         * @note Optional info fields "sensitivity-at-1kHz-dB" and "op-amp-gain"
+         * @note (strings) configure SPL calibration; missing fields fall back to
+         * @note DEFAULT_SENSITIVITY_AT_1KHZ_DB and DEFAULT_OP_AMP_GAIN for
+         * @note compatibility with configs written before these fields existed.
+         * @note Present values must be finite and the gain must be positive.
          * @note Optional info.mirror ("true"/"false") reverses the channel order
          * @note to compensate for a flipped ribbon cable.
          *

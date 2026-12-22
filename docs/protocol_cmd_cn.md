@@ -823,7 +823,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - `get_array_config` 在 `params.array_config` 中返回当前保存的文件内容 (schema 与 `configs/array_config.json` 相同). 服务器升级进行中仍允许调用.
 - `set_array_config` 接收 `params.array_config` 完整 JSON 对象, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 并原子写入 `configs/array_config.json`. 不会重启正在运行的波束形成器; 结果包含 `"effective":"next_start"`. `beam_forming_array` schema 见 `configs/array_config.json`.
-- `beam_forming_array.info` 必须包含字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询.
+- `beam_forming_array.info` 接受字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询. 为兼容 v1.2.2 之前的配置, 缺失字段回退为默认值 `"-42.0"` 和 `"92.92"`; 字段存在时必须为有限数值且增益为正.
 - `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
 
 ### 13.2 FIR 配置

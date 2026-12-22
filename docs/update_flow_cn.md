@@ -109,7 +109,13 @@ bash ./scripts/update/apply_update.sh --verify \
 systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止; 手动启动时
 使用 `setsid`/`nohup`. 升级脚本停止旧服务器. 升级脚本的步骤:
 
-1. 再次校验升级包, 并持有排他锁 (`.update/lock`), 防止并发升级.
+1. 再次校验升级包, 然后解压并校验包内 updater 文件
+   (`beamedge/scripts/update/apply_update.sh` 和
+   `beamedge/scripts/update/beamedge-update-tool`). 如果其中任一文件与板端已安装版本
+   不同, 则使用包内 helper 重新执行包内 `apply_update.sh`, 使新的 updater 逻辑
+   (包括 array config merge) 在本次升级立即生效. 当前生效的 updater 再持有排他锁
+   (`.update/lock`), 防止并发升级. 不包含该自升级机制的旧版 updater 首次升级时
+   仍按其旧逻辑执行; 服务器对缺少 SPL 校准字段的旧阵列配置使用默认值兼容.
 2. 判断重启模式:
    - **systemd 模式**: `beamedge-server.service` 处于活动状态, 使用
      `systemctl stop/start` 和 `systemctl is-active`.

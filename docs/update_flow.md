@@ -127,8 +127,16 @@ updater is launched as a separate transient unit so stopping
 `beamedge-server.service` does not kill it; manual starts use `setsid`/`nohup`.
 The old server then exits as the updater stops it. The updater:
 
-1. Re-verifies the package and takes an exclusive lock
-   (`.update/lock`) so concurrent updates cannot run.
+1. Re-verifies the package, then extracts and validates the package updater
+   files (`beamedge/scripts/update/apply_update.sh` and
+   `beamedge/scripts/update/beamedge-update-tool`). If either differs from the
+   installed copy, it re-executes the package `apply_update.sh` with the
+   package helper so the new updater logic (including the array config merge)
+   applies to this transaction. The active updater then takes an exclusive
+   lock (`.update/lock`) so concurrent updates cannot run. Older installed
+   updaters without this self-upgrade behavior run their own logic for the
+   first upgrade; the server accepts array configs lacking the SPL calibration
+   fields by using defaults.
 2. Detects the restart mode:
    - **systemd mode**: `beamedge-server.service` is active; uses
      `systemctl stop/start` and `systemctl is-active`.
