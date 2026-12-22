@@ -157,13 +157,13 @@ tag 并只推送该 tag. tag 推送后会启动 workflow.
 .github/workflows/server-release.yml
 ├── actions/checkout
 ├── scripts/verify_release.sh
-│   ├── tag 与 CMake 工程版本一致
+│   ├── tag 与 VERSION 一致
 │   ├── docs/releases/<tag>.md 存在且非空
 │   └── .github/prebuilt/xdma.ko 存在且为 aarch64
 ├── 安装/缓存 ARM GNU 8.3 aarch64 交叉工具链
 │   └── 设置 BEAMEDGE_C_COMPILER, BEAMEDGE_CXX_COMPILER
 ├── scripts/package_release.sh
-│   ├── 从 tag 或 CMakeLists.txt 得到版本号
+│   ├── 从 tag 或 VERSION 得到版本号
 │   ├── 默认设置 BEAMEDGE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc -Wl,--allow-shlib-undefined
 │   ├── scripts/build/build_server.sh
 │   │   └── cmake -S . -B build-release (通过环境变量覆盖工具链)
@@ -239,8 +239,8 @@ precheckin --skip-test --package
 `--skip-test` 会作为 `skip_test` 传给 workflow, 当前不改变行为, 保留给后续开发.
 
 `--docs-only` 会跳过编译: 检查相对 `origin/main` 的 diff, 只有所有改动都在
-`docs/` 下时才通过; 否则运行失败并上报失败状态. 工具链, 打包和 artifact 步骤
-都会跳过.
+`docs/` 下或根目录 `VERSION` 文件时才通过; 否则运行失败并上报失败状态.
+工具链, 打包和 artifact 步骤都会跳过.
 
 workflow 会先在检出的提交上写入 **`Pre-checkin`** commit status, 状态为
 `pending`; 运行结束后再更新为 `success` 或 `failure`. 因此 Pull Request 的

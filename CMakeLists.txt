@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.10)
-project(beamedge VERSION 1.2.1)
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" BEAMEDGE_VERSION LIMIT_COUNT 1)
+string(STRIP "${BEAMEDGE_VERSION}" BEAMEDGE_VERSION)
+if(NOT BEAMEDGE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "Invalid project version in VERSION: '${BEAMEDGE_VERSION}'")
+endif()
+project(beamedge VERSION ${BEAMEDGE_VERSION})
 
 # Set C++ standard
 

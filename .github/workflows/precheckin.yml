@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       docs_only:
-        description: Only docs/ files changed; skip build and packaging
+        description: Only docs/ or VERSION changed; skip build and packaging
         type: boolean
         default: false
 
@@ -84,13 +84,13 @@ jobs:
             echo "No changes against origin/main."
             exit 0
           fi
-          non_docs="$(printf '%s\n' "${changed}" | grep -v '^docs/' || true)"
+          non_docs="$(printf '%s\n' "${changed}" | grep -vE '^(docs/|VERSION$)' || true)"
           if [ -n "${non_docs}" ]; then
-            echo "ERROR: docs_only was requested, but these non-docs files changed:" >&2
+            echo "ERROR: docs_only was requested, but these non-docs/VERSION files changed:" >&2
             printf '%s\n' "${non_docs}" >&2
             exit 1
           fi
-          echo "Only docs/ files changed:"
+          echo "Only docs/ and VERSION files changed:"
           printf '%s\n' "${changed}"
 
       - name: Install aarch64 cross toolchain

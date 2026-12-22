@@ -221,8 +221,8 @@ The release package contains `version.json` at the `beamedge/` root:
 }
 ```
 
-- `version` is the package version (currently generated from the CMake
-  project version), reported by `ack` and `get_status`.
+- `version` is the package version (generated from the root `VERSION` file),
+  reported by `ack` and `get_status`.
 - `arch` must match the installed architecture (`aarch64`).
 - `kernel_vermagic` must match the installed `xdma.ko` / previous
   `version.json`.

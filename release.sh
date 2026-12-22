@@ -6,7 +6,7 @@
 # tag. Pushing the tag starts .github/workflows/server-release.yml, which
 # builds the aarch64 package and publishes the GitHub release.
 #
-# The tag must match the project version in CMakeLists.txt and the file
+# The tag must match the project version in VERSION and the file
 # docs/releases/<tag>.md must exist, otherwise the workflow would fail. Those
 # preconditions are checked by scripts/verify_release.sh, the same script the
 # workflow runs, before the tag is created.

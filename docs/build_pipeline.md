@@ -159,13 +159,13 @@ workflow.
 .github/workflows/server-release.yml
 ├── actions/checkout
 ├── scripts/verify_release.sh
-│   ├── tag matches CMake project VERSION
+│   ├── tag matches VERSION
 │   ├── docs/releases/<tag>.md exists and is non-empty
 │   └── .github/prebuilt/xdma.ko exists and is aarch64
 ├── install/cache ARM GNU 8.3 aarch64 cross toolchain
 │   └── set BEAMEDGE_C_COMPILER, BEAMEDGE_CXX_COMPILER
 ├── scripts/package_release.sh
-│   ├── derive version from the tag or CMakeLists.txt
+│   ├── derive version from the tag or VERSION
 │   ├── default BEAMEDGE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc -Wl,--allow-shlib-undefined
 │   ├── scripts/build/build_server.sh
 │   │   └── cmake -S . -B build-release (toolchain env overrides)
@@ -244,9 +244,9 @@ uploads them as workflow artifacts.
 effect; it is reserved for future use.
 
 `--docs-only` skips the build. It checks the diff against `origin/main` and
-passes only when every changed path is under `docs/`; otherwise the run fails
-and posts a failure status. The toolchain, package and artifact steps are
-skipped.
+passes only when every changed path is under `docs/` or is the root `VERSION`
+file; otherwise the run fails and posts a failure status. The toolchain, package
+and artifact steps are skipped.
 
 The workflow first posts a **`Pre-checkin`** commit status with state `pending`,
 then updates it to `success` or `failure` when the run finishes, so the pull

@@ -296,8 +296,7 @@ on:
 
 发布前由 `scripts/verify_release.sh` 检查以下条件:
 
-- tag 必须为 `v<version>`, 并与 `CMakeLists.txt` 中的
-  `project(beamedge VERSION ...)` 一致.
+- tag 必须为 `v<version>`, 并与根目录 `VERSION` 文件中的版本号一致.
 - 发布说明文件 `docs/releases/<tag>.md` 必须存在.
 - 预编译内核模块 `.github/prebuilt/xdma.ko` 必须存在且为 aarch64 模块.
 

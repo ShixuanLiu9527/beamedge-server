@@ -190,7 +190,7 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
 }
 ```
 
-- `version` 是包版本 (当前由 CMake 工程版本生成), 用于 `ack` 和
+- `version` 是包版本 (由根目录 `VERSION` 文件生成), 用于 `ack` 和
   `get_status` 上报.
 - `arch` 必须与已安装架构一致 (`aarch64`).
 - `kernel_vermagic` 必须与已安装 `xdma.ko` / 上一版 `version.json` 一致.

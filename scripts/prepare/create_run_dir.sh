@@ -26,7 +26,7 @@ Options:
   --build-dir DIR   Build directory (default: <repo>/build)
   --xdma-ko FILE    XDMA module to package (default: <build-dir>/xdma/xdma.ko)
   --output DIR      Runtime directory (default: <repo>/beamedge)
-  --version VERSION Release version written to version.json (default: CMakeLists.txt)
+  --version VERSION Release version written to version.json (default: VERSION file)
   --no-share        Do not deploy to the VMware shared folder
   -h, --help        Show this help
 EOF
@@ -78,9 +78,9 @@ CONFIGS="${BEAMEDGE_ROOT}/configs"
 FFTW_OUTPUT_DIR="${BUILD_OUTPUT}/3rdparty/fftw3"
 RUN_SHELL="${RUNTIME_SCRIPTS_DIR}/runtime/run_server.sh"
 
-CMAKE_FILE="${BEAMEDGE_ROOT}/CMakeLists.txt"
-if [ -z "${VERSION_OVERRIDE}" ]; then
-    VERSION_OVERRIDE="$(sed -n 's/^[[:space:]]*project[[:space:]]*([[:space:]]*beamedge[[:space:]]\+VERSION[[:space:]]\+\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p' "${CMAKE_FILE}" | head -n 1)"
+VERSION_FILE="${BEAMEDGE_ROOT}/VERSION"
+if [ -z "${VERSION_OVERRIDE}" ] && [ -s "${VERSION_FILE}" ]; then
+    VERSION_OVERRIDE="$(head -n 1 "${VERSION_FILE}" | tr -d '[:space:]')"
 fi
 if ! [[ "${VERSION_OVERRIDE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo -e "${RED}Cannot determine a valid version (got '${VERSION_OVERRIDE}').${NC}"
