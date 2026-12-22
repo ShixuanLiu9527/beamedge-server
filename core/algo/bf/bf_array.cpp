@@ -161,6 +161,41 @@ bool beamedge::BeamFormingArrayBase::LoadArrayFromJson(const std::string &filena
                                              info,
                                              "max-element-position-error-radius",
                                              true);
+    bool mirror = false;
+    if (info.contains("mirror"))
+    {
+        const nlohmann::json &mirror_value = info["mirror"];
+        if (mirror_value.is_boolean())
+        {
+            mirror = mirror_value.get<bool>();
+        }
+        else if (mirror_value.is_string())
+        {
+            const std::string text = mirror_value.get<std::string>();
+            if (text == "true")
+                mirror = true;
+            else if (text == "false")
+                mirror = false;
+            else
+                RUNTIME_CHECK(false, "bf", " Invalid mirror flag in file: " + filename);
+        }
+        else
+        {
+            RUNTIME_CHECK(false, "bf", " Invalid mirror flag in file: " + filename);
+        }
+    }
+    this->mirror = mirror;
+    if (this->mirror)
+    {
+        /* Flipped ribbon cable reverses the 16-channel order: hardware channel i
+         * carries the element originally assigned to 15 - i (A1<->B8, ..., A8<->B1).
+         * Reversing the element slots keeps signal, steering, predelay and FIR bank
+         * indices aligned to the same physical element, while element_array[i]
+         * remains indexed and labelled by hardware ADC channel i. */
+        std::reverse(this->element_array.begin(), this->element_array.end());
+        for (size_t i = 0; i < this->element_array.size(); i++)
+            this->element_array[i].adc_channel = beamedge::ADC_CHANNEL_ADDR_MAP[i];
+    }
     return true;
 }
 

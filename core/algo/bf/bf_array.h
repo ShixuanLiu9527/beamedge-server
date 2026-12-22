@@ -70,7 +70,10 @@ namespace beamedge
      *
      * @note Owns the element list and loads it from a JSON array config.
      * @note LoadArrayFromJson() sorts elements by ADC channel (A1..A8, B1..B8),
-     * @note so element_array[i] always corresponds to ADC channel i.
+     * @note so element_array[i] always corresponds to ADC channel i. When
+     * @note info.mirror is true, the sorted element list is reversed so
+     * @note hardware channel i still receives the physical element wired to it
+     * @note through a flipped ribbon cable (A1<->B8, ..., A8<->B1).
      *
      * @note aligned.
      */
@@ -79,6 +82,7 @@ namespace beamedge
     protected:
         aligned_vector<BeamFormingElement> element_array;
         double max_element_position_error = 0.0; /* all elements share the same position error radius, unit: m */
+        bool mirror = false;                      /* true: reverse hardware channel order for a flipped ribbon cable */
 
     public:
         BeamFormingArrayBase() = default;
@@ -90,12 +94,17 @@ namespace beamedge
          *
          * @note Elements are sorted by ADC channel (A1..A8, B1..B8) after loading,
          * @note and the file must contain every ADC channel exactly once.
+         * @note Optional info.mirror ("true"/"false") reverses the channel order
+         * @note to compensate for a flipped ribbon cable.
          *
          * @throw std::runtime_error when error occurs.
          */
         bool LoadArrayFromJson(const std::string &filename);
 
         bool empty() const;
+
+        /** @brief True when the array was loaded with the ribbon mirror flag enabled. */
+        bool IsMirrored() const { return this->mirror; }
 
         BeamFormingElement &operator[](size_t idx) { return this->element_array[idx]; }
         const BeamFormingElement &operator[](size_t idx) const { return this->element_array[idx]; }
