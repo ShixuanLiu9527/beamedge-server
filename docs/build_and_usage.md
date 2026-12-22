@@ -234,7 +234,7 @@ To stop the server, press `Ctrl+C` in the running terminal; the driver module ca
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA bus addresses, DMA and register layout |
 | `server_config.json` | TCP port, maximum payload, data/control queue depths |
-| `array_config.json` | Microphone array geometry and ADC channel assignment |
+| `array_config.json` | Microphone array geometry, ADC channel assignment and ribbon mirror flag |
 | `fir_config.json` | FIR filter parameters (power-of-two `length` configurable via `set_fir_config`) |
 | `rknn_config.json` | Inference frequency range, frame time and model path |
 | `hybrid_default_config.json` | Default parameters such as sampling rate, target direction and wave velocity |
