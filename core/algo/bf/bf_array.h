@@ -80,8 +80,8 @@ namespace beamedge
     class BeamFormingArrayBase
     {
     public:
-        static constexpr double DEFAULT_SENSITIVITY_AT_1KHZ_DB = -42.0; /* fallback for configs without SPL calibration, dB re 1 V/Pa RMS */
-        static constexpr double DEFAULT_OP_AMP_GAIN = 92.92;            /* fallback for configs without SPL calibration, V/V */
+        static constexpr double DEFAULT_SENSITIVITY_AT_1KHZ_DB = 0.0; /* fallback for configs without SPL calibration, dB re 1 V/Pa RMS */
+        static constexpr double DEFAULT_OP_AMP_GAIN = 1.0;            /* fallback for configs without SPL calibration, V/V */
 
     protected:
         aligned_vector<BeamFormingElement> element_array;
