@@ -34,7 +34,7 @@ Trigger the Pre-checkin workflow for the current commit and wait for it.
   --push           Push the branch to origin before triggering
   --skip-test      Reserved for future use (accepted and passed through)
   --package        Also create the release tarball and upload it
-  --docs-only      Skip the build; pass only when the diff against main is docs/ only
+  --docs-only      Skip the build; pass only when the diff against main is docs/ or VERSION only
   -h, --help       Show this help
 EOF
 }

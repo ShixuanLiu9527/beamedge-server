@@ -82,6 +82,7 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 │   ├── bf-sim/   # Python 波束形成仿真
 │   └── fpga-cli/ # FPGA 调试工具
 ├── build.sh      # 驱动 + 服务器 + 工具构建脚本
+├── VERSION       # 工程版本号
 ├── CMakeLists.txt
 └── main.cpp      # 服务器入口
 ```

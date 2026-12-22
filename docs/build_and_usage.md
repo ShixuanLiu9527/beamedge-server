@@ -297,8 +297,8 @@ release.
 
 Release preconditions, checked by `scripts/verify_release.sh` before building:
 
-- The tag must be `v<version>` and match `project(beamedge VERSION ...)` in
-  `CMakeLists.txt`.
+- The tag must be `v<version>` and match the version in the root `VERSION`
+  file.
 - The release notes file must exist at `docs/releases/<tag>.md`.
 - The prebuilt kernel module `.github/prebuilt/xdma.ko` must exist and be an
   aarch64 module.

@@ -42,7 +42,7 @@ Build the aarch64 server, stage beamedge/ with the prebuilt XDMA module, and
 create dist/BeamEdge-Server-<version>-aarch64.tar.gz plus SHA256SUMS.txt.
 
 Options:
-  --version VERSION       Release version (default: tag or CMake project version)
+  --version VERSION       Release version (default: tag or VERSION file)
   --tag TAG               Release tag, for example v1.0.0
   --xdma-ko FILE          Prebuilt kernel module (default: .github/prebuilt/xdma.ko)
   --build-dir DIR         CMake build directory (default: <repo>/build-release)
@@ -111,14 +111,19 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Version: explicit argument, tag from the workflow, or CMakeLists.txt.
+# Version: explicit argument, tag from the workflow, or the VERSION file.
 # Only tag-shaped GITHUB_REF_NAME values are used; pull_request refs are not
-# release tags and fall through to the CMake project version.
+# release tags and fall through to the VERSION file.
 if [ -z "${VERSION}" ] && [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     VERSION="${TAG#v}"
 fi
 if [ -z "${VERSION}" ]; then
-    VERSION="$(sed -n 's/^[[:space:]]*project[[:space:]]*([[:space:]]*beamedge[[:space:]]\+VERSION[[:space:]]\+\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p' "${ROOT_DIR}/CMakeLists.txt" | head -n 1)"
+    VERSION_FILE="${ROOT_DIR}/VERSION"
+    if [ ! -s "${VERSION_FILE}" ]; then
+        echo "ERROR: missing or empty VERSION file: ${VERSION_FILE}" >&2
+        exit 1
+    fi
+    VERSION="$(head -n 1 "${VERSION_FILE}" | tr -d '[:space:]')"
 fi
 if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "ERROR: cannot determine a valid version (got '${VERSION}'). Use --version or --tag." >&2

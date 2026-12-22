@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Verify a release tag against the repository before a release is built.
 #
-# Checks that the tag matches the project version in CMakeLists.txt, that the
-# release notes file docs/releases/<tag>.md exists, and that the prebuilt XDMA
-# module used by the workflow is present.
+# Checks that the tag matches the project version in VERSION, that the release
+# notes file docs/releases/<tag>.md exists, and that the prebuilt XDMA module
+# used by the workflow is present.
 #
 # This is the same check the GitHub release workflow runs. release.sh
 # calls it before pushing the tag, so the local preflight and CI cannot drift
@@ -24,9 +24,9 @@ usage()
     cat <<EOF
 Usage: $0 [--tag] TAG
 
-Verify release tag TAG (for example v1.0.0) against CMakeLists.txt, the
-release notes and the prebuilt XDMA module. When TAG is omitted, the
-GITHUB_REF_NAME environment variable is used.
+Verify release tag TAG (for example v1.0.0) against VERSION, the release notes
+and the prebuilt XDMA module. When TAG is omitted, the GITHUB_REF_NAME
+environment variable is used.
 EOF
 }
 
@@ -66,9 +66,13 @@ if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     fail "Invalid tag '${TAG}'. Expected the form v<major>.<minor>.<patch>, for example v1.0.0."
 fi
 
-PROJECT_VERSION="$(sed -n 's/^[[:space:]]*project[[:space:]]*([[:space:]]*beamedge[[:space:]]\+VERSION[[:space:]]\+\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p' "${ROOT_DIR}/CMakeLists.txt" | head -n 1)"
-if [ -z "${PROJECT_VERSION}" ]; then
-    fail "Cannot read the project version from CMakeLists.txt."
+VERSION_FILE="${ROOT_DIR}/VERSION"
+if [ ! -s "${VERSION_FILE}" ]; then
+    fail "Missing or empty VERSION file."
+fi
+PROJECT_VERSION="$(head -n 1 "${VERSION_FILE}" | tr -d '[:space:]')"
+if ! [[ "${PROJECT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    fail "Invalid version in VERSION: '${PROJECT_VERSION}'."
 fi
 if [ "${TAG}" != "v${PROJECT_VERSION}" ]; then
     fail "Tag ${TAG} does not match project version v${PROJECT_VERSION}."
