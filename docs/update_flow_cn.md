@@ -7,11 +7,13 @@
 
 | 流程 | 传输方式 | 修改内容 | 生效时间 |
 | :--- | :--- | :--- | :--- |
-| 服务器升级/降级 | `8081` 端口 (数据) + `8080` 端口 (控制) | `server`, `version.json`, updater 文件 (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` (force 模式还包括 `configs/hardware/fpga_config.json`; systemd 模式下内容变化时刷新 `/etc/systemd/system/beamedge-server.service`) | 立即生效 (服务器重启) |
+| 服务器升级/降级 | `8081` 端口 (数据) + `8080` 端口 (控制) | `server`, `version.json`, updater 文件 (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, 以及部分更新的 `configs/array_config.json` (包内 `format`/`info`, 保留板端 `array` 几何) (force 模式还包括 `configs/hardware/fpga_config.json`; systemd 模式下内容变化时刷新 `/etc/systemd/system/beamedge-server.service`) | 立即生效 (服务器重启) |
 | 模型更新 | `8080` 端口控制命令 + `MODEL_DATA` | 配置的 RKNN 模型文件 | 服务器重启后 |
 | 阵列/FIR 配置更新 | `8080` 端口控制命令 | `configs/array_config.json`, `configs/fir_config.json` (`length`) | 服务器重启后 |
 
-服务器升级/降级不会替换 model 或其他配置; 硬件配置只在 force 模式下替换.
+服务器升级/降级不会替换 model 或其他配置; `configs/array_config.json` 会部分更新
+(替换包内 `beam_forming_array.format` 和 `info` 部分, 保留板端 `beam_forming_array.array`
+阵列几何参数), 硬件配置只在 force 模式下替换.
 systemd 服务单元 `/etc/systemd/system/beamedge-server.service` 由随包分发的
 `scripts/setup/install_server_service.sh` 按模板
 `scripts/setup/beamedge-server.service.template` 在板端生成. 在线升级时, 在
@@ -114,23 +116,26 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
    - **手动模式**: 通过 `/run/beamedge.pid` 或匹配 `server --server-config` 的
      进程启停, 并使用 `scripts/runtime/run_server.sh` (setsid/nohup) 重启,
      日志写入 `.update/server.log`.
-3. 从包中解压 `beamedge/server`, `beamedge/version.json`, updater 文件
+3. 从包中解压 `beamedge/server`, `beamedge/version.json`,
+   `beamedge/configs/array_config.json`, updater 文件
    `beamedge/scripts/update/apply_update.sh` 和
    `beamedge/scripts/update/beamedge-update-tool`,
    `beamedge/scripts/runtime/run_server.sh`,
    `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`,
    `beamedge/fftw3/` 和 `beamedge/rknpu2/`; force 模式还会解压
-   `beamedge/configs/hardware/fpga_config.json`. 将当前文件备份到 `.update/backup/`;
-   systemd 模式下如果服务单元模板渲染结果与现有
-   `/etc/systemd/system/beamedge-server.service` 不同, 也将当前服务单元备份到
-   `.update/backup/beamedge-server.service`. 当前正在执行的 apply 脚本后续操作使用
-   备份的旧 helper, 避免替换 helper 影响本次事务. 解压后校验 `run_server.sh` 的
-   bash 语法和 helper 可执行, 并校验服务单元模板能正常渲染.
+   `beamedge/configs/hardware/fpga_config.json`. 合并生成新的 `array_config.json`
+   (使用包内 `format`/`info`, 保留板端 `beam_forming_array.array` 几何). 将当前文件
+   备份到 `.update/backup-<timestamp>-<from_version>.bak/`; systemd 模式下如果服务单元
+   模板渲染结果与现有 `/etc/systemd/system/beamedge-server.service` 不同, 也将当前
+   服务单元备份到该目录. 当前正在执行的 apply 脚本后续操作使用备份的旧 helper,
+   避免替换 helper 影响本次事务. 解压后校验 `run_server.sh` 的 bash 语法和 helper
+   可执行, 并校验服务单元模板能正常渲染.
 4. 停止正在运行的服务器.
 5. 原子替换 `beamedge/server`, `beamedge/version.json`, 两个 updater 文件,
-   `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` 和 `rknpu2/`
-   (force 模式还包括 `configs/hardware/fpga_config.json`; 文件先写到 `.update/` 下
-   的临时文件再 `mv`, 目录先完整复制到临时目录再替换); 不修改其他文件.
+   `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 和合并后的
+   `configs/array_config.json` (force 模式还包括 `configs/hardware/fpga_config.json`;
+   文件先写到 `.update/` 下的临时文件再 `mv`, 目录先完整复制到临时目录再替换);
+   不修改其他文件.
 6. systemd 模式下如果服务单元需要刷新, 用临时文件原子替换
    `/etc/systemd/system/beamedge-server.service` 并执行 `systemctl daemon-reload`;
    内容相同则跳过, 不执行 `systemctl enable/disable`, 也不改动 drop-in.
@@ -138,7 +143,8 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
    `echo 1 > /sys/bus/pci/rescan`.
 8. 启动服务器并最多等待 20 秒进行健康检查: 服务/PID 必须存活, 且
    `configs/server_config.json` 中的控制端口可以建立 TCP 连接.
-9. 成功后写入 `state: "success"`, 删除暂存的升级包和元数据, 清理临时文件.
+9. 成功后写入 `state: "success"`, 删除暂存的升级包和元数据, 清理临时文件, 并在
+   `.update/` 下只保留最近的两个 `.bak` 备份目录.
 10. 健康检查失败 (或替换失败) 时, 普通模式恢复备份文件和服务单元并再次
     `systemctl daemon-reload`, 重启旧版本, 写入 `state: "rolled_back"`
     (若旧版本也无法启动则为 `failed`). force 模式保留新文件; 如果 PCIe 仍无法枚举

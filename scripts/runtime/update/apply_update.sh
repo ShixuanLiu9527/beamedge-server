@@ -4,10 +4,15 @@
 # The update replaces beamedge/server, beamedge/version.json, the updater files
 # under beamedge/scripts/update/, the startup script
 # beamedge/scripts/runtime/run_server.sh, xdma.ko, fftw3/ and rknpu2/.
+# It also partially replaces beamedge/configs/array_config.json: the package
+# beam_forming_array.format and beam_forming_array.info sections are installed
+# while the installed beam_forming_array.array geometry is preserved.
 # In --force mode it also replaces beamedge/configs/hardware/fpga_config.json.
 # In systemd mode, /etc/systemd/system/beamedge-server.service is atomically
 # refreshed when it differs from the rendered package template. Other configs,
-# the model and systemd drop-ins are not replaced.
+# the model and systemd drop-ins are not replaced. Backup directories are kept
+# as .update/backup-<timestamp>-<from_version>.bak and only the two most recent
+# .bak directories are retained after a successful update.
 #
 # JSON parsing/writing, config comparison, version checks and SHA-256 are
 # implemented by the companion C++ helper beamedge-update-tool in this directory;
@@ -198,6 +203,7 @@ verify_package()
     fi
     grep -qx 'beamedge/server' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/server"; }
     grep -qx 'beamedge/version.json' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/version.json"; }
+    grep -qx 'beamedge/configs/array_config.json' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/configs/array_config.json"; }
     grep -qx 'beamedge/scripts/update/apply_update.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/update/apply_update.sh"; }
     grep -qx 'beamedge/scripts/update/beamedge-update-tool' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/update/beamedge-update-tool"; }
     grep -qx 'beamedge/scripts/runtime/run_server.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/run_server.sh"; }
@@ -331,6 +337,7 @@ rollback_server()
     local backup_dir="$2"
     local had_version_json="$3"
     local had_fpga_config="${4:-0}"
+    local had_array_config="${5:-0}"
     stop_server "${mode}" || true
     cp -p "${backup_dir}/server" "${BEAMEDGE_ROOT}/server" 2>/dev/null || true
     chmod 0755 "${BEAMEDGE_ROOT}/server" 2>/dev/null || true
@@ -342,6 +349,12 @@ rollback_server()
     if [ "${had_fpga_config}" -eq 1 ]; then
         cp -p "${backup_dir}/configs/hardware/fpga_config.json" \
             "${BEAMEDGE_ROOT}/configs/hardware/fpga_config.json" 2>/dev/null || true
+    fi
+    if [ "${had_array_config}" -eq 1 ]; then
+        cp -p "${backup_dir}/configs/array_config.json" \
+            "${BEAMEDGE_ROOT}/configs/array_config.json" 2>/dev/null || true
+    else
+        rm -f "${BEAMEDGE_ROOT}/configs/array_config.json" 2>/dev/null || true
     fi
     if [ -f "${backup_dir}/scripts/update/apply_update.sh" ]; then
         replace_file "${backup_dir}/scripts/update/apply_update.sh" \
@@ -400,11 +413,25 @@ ensure_pcie_visible()
     return 1
 }
 
+prune_backups()
+{
+    local old_backups=""
+    old_backups="$(ls -1dt "${STAGING_ROOT}"/*.bak 2>/dev/null | tail -n +3 || true)"
+    [ -n "${old_backups}" ] || return 0
+    while IFS= read -r old_backup; do
+        [ -n "${old_backup}" ] || continue
+        [ -d "${old_backup}" ] || continue
+        rm -rf -- "${old_backup}" 2>/dev/null || true
+    done <<< "${old_backups}"
+    return 0
+}
+
 reboot_for_forced_update()
 {
     local target_json="$1"
     local message="$2"
     APPLY_FINALIZED=1
+    prune_backups
     if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet "${SERVICE_NAME}" 2>/dev/null; then
         write_state "success" "${message}" "${target_json}"
         sync
@@ -459,6 +486,7 @@ apply_update()
     local work_dir
     work_dir="$(mktemp -d "${STAGING_ROOT}/apply.XXXXXX")" || die "cannot create temporary directory"
     local extract_files=(beamedge/server beamedge/version.json \
+        beamedge/configs/array_config.json \
         beamedge/scripts/update/apply_update.sh beamedge/scripts/update/beamedge-update-tool \
         beamedge/scripts/runtime/run_server.sh \
         beamedge/scripts/setup/beamedge-server.service.template \
@@ -478,8 +506,11 @@ apply_update()
     local xdma_src="${work_dir}/beamedge/xdma.ko"
     local fftw_dir_src="${work_dir}/beamedge/fftw3"
     local rknpu_dir_src="${work_dir}/beamedge/rknpu2"
+    local array_config_src="${work_dir}/beamedge/configs/array_config.json"
+    local merged_array_config="${work_dir}/array_config.json.merged"
     [ -f "${work_dir}/beamedge/server" ] || { rm -rf "${work_dir}"; die "package missing server"; }
     [ -f "${work_dir}/beamedge/version.json" ] || { rm -rf "${work_dir}"; die "package missing version.json"; }
+    [ -f "${array_config_src}" ] || { rm -rf "${work_dir}"; die "package missing configs/array_config.json"; }
     [ -f "${update_script_src}" ] || { rm -rf "${work_dir}"; die "package missing update script"; }
     [ -f "${update_helper_src}" ] || { rm -rf "${work_dir}"; die "package missing update helper"; }
     [ -f "${run_script_src}" ] || { rm -rf "${work_dir}"; die "package missing run_server.sh"; }
@@ -504,17 +535,36 @@ apply_update()
         rm -rf "${work_dir}"
         die "invalid systemd service unit template in package"
     fi
+    if ! "${update_helper_src}" merge-array-config \
+            --installed "${BEAMEDGE_ROOT}/configs/array_config.json" \
+            --package "${array_config_src}" \
+            --output "${merged_array_config}"; then
+        rm -rf "${work_dir}"
+        die "cannot merge configs/array_config.json"
+    fi
     local target_json="${work_dir}/beamedge/version.json"
     TARGET_JSON="${target_json}"
 
-    local backup_dir="${STAGING_ROOT}/backup"
-    rm -rf "${backup_dir}"
+    local backup_timestamp backup_base backup_dir
+    backup_timestamp="$(date +%Y%m%d-%H%M%S)"
+    backup_base="${STAGING_ROOT}/backup-${backup_timestamp}-${FROM_VERSION}"
+    backup_dir="${backup_base}.bak"
+    if [ -e "${backup_dir}" ]; then
+        backup_dir="${backup_base}-$$.bak"
+    fi
     mkdir -p "${backup_dir}" || die "cannot create backup directory"
     cp -p "${BEAMEDGE_ROOT}/server" "${backup_dir}/server" || { rm -rf "${work_dir}"; die "cannot back up server"; }
     local had_version_json=0
     if [ -f "${BEAMEDGE_ROOT}/version.json" ]; then
         cp -p "${BEAMEDGE_ROOT}/version.json" "${backup_dir}/version.json" || { rm -rf "${work_dir}"; die "cannot back up version.json"; }
         had_version_json=1
+    fi
+    mkdir -p "${backup_dir}/configs" || { rm -rf "${work_dir}"; die "cannot create config backup directory"; }
+    local had_array_config=0
+    if [ -f "${BEAMEDGE_ROOT}/configs/array_config.json" ]; then
+        cp -p "${BEAMEDGE_ROOT}/configs/array_config.json" \
+            "${backup_dir}/configs/array_config.json" || { rm -rf "${work_dir}"; die "cannot back up array config"; }
+        had_array_config=1
     fi
     local had_fpga_config=0
     if [ "${FORCE}" -eq 1 ]; then
@@ -577,7 +627,7 @@ apply_update()
     chmod 0755 "${BEAMEDGE_ROOT}/server"
     if ! cp -f "${work_dir}/beamedge/version.json" "${STAGING_ROOT}/version.json.new" || \
        ! mv -f "${STAGING_ROOT}/version.json.new" "${BEAMEDGE_ROOT}/version.json"; then
-        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
         APPLY_FINALIZED=1
         write_state "rolled_back" "failed to replace version.json" "${target_json}"
         rm -rf "${work_dir}"
@@ -588,7 +638,7 @@ apply_update()
         log "replacing configs/hardware/fpga_config.json"
         if ! cp -f "${work_dir}/beamedge/configs/hardware/fpga_config.json" "${STAGING_ROOT}/fpga_config.json.new" || \
            ! mv -f "${STAGING_ROOT}/fpga_config.json.new" "${BEAMEDGE_ROOT}/configs/hardware/fpga_config.json"; then
-            rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+            rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
             APPLY_FINALIZED=1
             write_state "rolled_back" "failed to replace hardware config; rolled back" "${target_json}"
             rm -rf "${work_dir}"
@@ -596,12 +646,28 @@ apply_update()
         fi
         chmod 0644 "${BEAMEDGE_ROOT}/configs/hardware/fpga_config.json"
     fi
+    log "updating configs/array_config.json (replace format/info, keep array geometry)"
+    mkdir -p "${BEAMEDGE_ROOT}/configs" || {
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
+        APPLY_FINALIZED=1
+        write_state "rolled_back" "failed to create configs directory; rolled back" "${target_json}"
+        rm -rf "${work_dir}"
+        die "failed to create configs directory; rolled back"
+    }
+    if ! replace_file "${merged_array_config}" \
+                      "${BEAMEDGE_ROOT}/configs/array_config.json" 0644; then
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
+        APPLY_FINALIZED=1
+        write_state "rolled_back" "failed to replace array config; rolled back" "${target_json}"
+        rm -rf "${work_dir}"
+        die "failed to replace array config; rolled back"
+    fi
     log "replacing update scripts"
     if ! replace_file "${update_script_src}" \
                       "${BEAMEDGE_ROOT}/scripts/update/apply_update.sh" 0755 || \
        ! replace_file "${update_helper_src}" \
                       "${BEAMEDGE_ROOT}/scripts/update/beamedge-update-tool" 0755; then
-        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
         APPLY_FINALIZED=1
         write_state "rolled_back" "failed to replace update scripts; rolled back" "${target_json}"
         rm -rf "${work_dir}"
@@ -613,7 +679,7 @@ apply_update()
        ! replace_file "${xdma_src}" "${BEAMEDGE_ROOT}/xdma.ko" 0644 || \
        ! replace_dir "${fftw_dir_src}" "${BEAMEDGE_ROOT}/fftw3" || \
        ! replace_dir "${rknpu_dir_src}" "${BEAMEDGE_ROOT}/rknpu2"; then
-        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
         APPLY_FINALIZED=1
         write_state "rolled_back" "failed to replace runtime files; rolled back" "${target_json}"
         rm -rf "${work_dir}"
@@ -623,7 +689,7 @@ apply_update()
         log "updating systemd service unit"
         if ! replace_service_unit "${desired_service_unit}" || \
            ! systemctl daemon-reload >/dev/null 2>&1; then
-            rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+            rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
             APPLY_FINALIZED=1
             write_state "rolled_back" "failed to update systemd service unit; rolled back" "${target_json}"
             rm -rf "${work_dir}"
@@ -648,7 +714,7 @@ apply_update()
             return 0
         fi
         log "starting server failed; rolling back"
-        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
         APPLY_FINALIZED=1
         write_state "rolled_back" "failed to start server; rolled back" "${target_json}"
         rm -rf "${work_dir}"
@@ -660,6 +726,7 @@ apply_update()
         APPLY_FINALIZED=1
         write_state "success" "$([ "${FORCE}" -eq 1 ] && echo "forced update applied" || echo "update applied")" "${target_json}"
         rm -f "${STAGING_ROOT}/package.tar.gz" "${STAGING_ROOT}/package.meta"
+        prune_backups
         rm -rf "${work_dir}"
         return 0
     fi
@@ -673,7 +740,7 @@ apply_update()
     fi
 
     log "health check failed; rolling back"
-    rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}"
+    rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
     APPLY_FINALIZED=1
     write_state "rolled_back" "health check failed; rolled back" "${target_json}"
     rm -rf "${work_dir}"

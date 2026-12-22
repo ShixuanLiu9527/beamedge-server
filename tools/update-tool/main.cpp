@@ -32,6 +32,7 @@ namespace
         std::cout << "Usage:\n"
                   << "  " << program << " verify-sha256 --file FILE --sha256 HASH\n"
                   << "  " << program << " verify-package --root DIR --extracted DIR [--force]\n"
+                  << "  " << program << " merge-array-config --installed FILE --package FILE --output FILE\n"
                   << "  " << program << " write-state --file FILE --state STATE --root DIR [--from-version VERSION] [--target-json FILE] --message TEXT\n"
                   << "  " << program << " get-version --root DIR\n"
                   << "  " << program << " get-port --root DIR\n";
@@ -230,6 +231,134 @@ namespace
         return true;
     }
 
+    bool ValidatePackageArrayConfig(const nlohmann::json &json_data, std::string *error)
+    {
+        if (!json_data.is_object() || !json_data.contains("beam_forming_array") ||
+            !json_data["beam_forming_array"].is_object())
+        {
+            if (error)
+                *error = "package array_config.json must contain beam_forming_array object";
+            return false;
+        }
+        const nlohmann::json &array_data = json_data["beam_forming_array"];
+        if (!array_data.contains("format") || !array_data["format"].is_object() ||
+            !array_data.contains("info") || !array_data["info"].is_object() ||
+            !array_data.contains("array") || !array_data["array"].is_array())
+        {
+            if (error)
+                *error = "package array_config.json must contain beam_forming_array.format, info and array";
+            return false;
+        }
+        return true;
+    }
+
+    bool ValidateInstalledArrayGeometry(const nlohmann::json &json_data, std::string *error)
+    {
+        if (!json_data.is_object() || !json_data.contains("beam_forming_array") ||
+            !json_data["beam_forming_array"].is_object() ||
+            !json_data["beam_forming_array"].contains("array") ||
+            !json_data["beam_forming_array"]["array"].is_array())
+        {
+            if (error)
+                *error = "installed array_config.json must contain beam_forming_array.array";
+            return false;
+        }
+        return true;
+    }
+
+    bool VerifyArrayConfig(const std::string &root, const std::string &extracted, std::string *error)
+    {
+        const std::string package_file = extracted + "/beamedge/configs/array_config.json";
+        if (!IsRegularFile(package_file))
+        {
+            if (error)
+                *error = "package missing beamedge/configs/array_config.json";
+            return false;
+        }
+        nlohmann::json package_json;
+        std::string json_error;
+        if (!ReadJsonFile(package_file, &package_json, &json_error))
+        {
+            if (error)
+                *error = json_error;
+            return false;
+        }
+        if (!ValidatePackageArrayConfig(package_json, error))
+            return false;
+
+        const std::string installed_file = root + "/configs/array_config.json";
+        if (IsRegularFile(installed_file))
+        {
+            nlohmann::json installed_json;
+            if (!ReadJsonFile(installed_file, &installed_json, &json_error))
+            {
+                if (error)
+                    *error = json_error;
+                return false;
+            }
+            if (!ValidateInstalledArrayGeometry(installed_json, error))
+                return false;
+        }
+        return true;
+    }
+
+    bool MergeArrayConfig(const std::string &installed_file,
+                          const std::string &package_file,
+                          const std::string &output_file,
+                          std::string *error)
+    {
+        nlohmann::json package_json;
+        std::string json_error;
+        if (!ReadJsonFile(package_file, &package_json, &json_error))
+        {
+            if (error)
+                *error = json_error;
+            return false;
+        }
+        if (!ValidatePackageArrayConfig(package_json, error))
+            return false;
+
+        if (!installed_file.empty() && IsRegularFile(installed_file))
+        {
+            nlohmann::json installed_json;
+            if (!ReadJsonFile(installed_file, &installed_json, &json_error))
+            {
+                if (error)
+                    *error = json_error;
+                return false;
+            }
+            if (!ValidateInstalledArrayGeometry(installed_json, error))
+                return false;
+            package_json["beam_forming_array"]["array"] = installed_json["beam_forming_array"]["array"];
+        }
+
+        const std::string tmp = output_file + ".tmp";
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out.is_open())
+        {
+            if (error)
+                *error = "cannot write merged array config: " + output_file;
+            return false;
+        }
+        out << package_json.dump(4) << "\n";
+        out.close();
+        if (!out)
+        {
+            std::remove(tmp.c_str());
+            if (error)
+                *error = "failed to write merged array config: " + output_file;
+            return false;
+        }
+        if (std::rename(tmp.c_str(), output_file.c_str()) != 0)
+        {
+            std::remove(tmp.c_str());
+            if (error)
+                *error = "failed to replace merged array config: " + output_file;
+            return false;
+        }
+        return true;
+    }
+
     bool VerifyPackage(const std::string &root, const std::string &extracted, bool force, std::string *error)
     {
         VersionInfo target;
@@ -287,6 +416,8 @@ namespace
         }
 
         if (!CompareHardwareConfig(root, extracted, force, error))
+            return false;
+        if (!VerifyArrayConfig(root, extracted, error))
             return false;
 
         std::cout << "package verified: " << current.version << " -> " << target.version
@@ -389,6 +520,9 @@ int main(int argc, char *argv[])
     std::string target_json;
     std::string message;
     std::string from_version;
+    std::string installed_path;
+    std::string package_path;
+    std::string output_path;
     bool force = false;
 
     for (int i = 2; i < argc; i++)
@@ -441,6 +575,21 @@ int main(int argc, char *argv[])
             if (!next(&from_version))
                 return 2;
         }
+        else if (arg == "--installed")
+        {
+            if (!next(&installed_path))
+                return 2;
+        }
+        else if (arg == "--package")
+        {
+            if (!next(&package_path))
+                return 2;
+        }
+        else if (arg == "--output")
+        {
+            if (!next(&output_path))
+                return 2;
+        }
         else if (arg == "--force")
         {
             force = true;
@@ -488,6 +637,22 @@ int main(int argc, char *argv[])
         }
         std::string error;
         if (!VerifyPackage(root, extracted, force, &error))
+        {
+            std::cerr << "ERROR: " << error << "\n";
+            return 1;
+        }
+        return 0;
+    }
+
+    if (command == "merge-array-config")
+    {
+        if (package_path.empty() || output_path.empty())
+        {
+            std::cerr << "ERROR: --package and --output are required\n";
+            return 2;
+        }
+        std::string error;
+        if (!MergeArrayConfig(installed_path, package_path, output_path, &error))
         {
             std::cerr << "ERROR: " << error << "\n";
             return 1;

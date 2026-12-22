@@ -9,12 +9,14 @@ Exact frame layouts and command schemas are defined in
 
 | Flow | Transport | What changes | When effective |
 | :--- | :--- | :--- | :--- |
-| Server upgrade/downgrade | Port `8081` (data) + `8080` (control) | `server`, `version.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` (and `configs/hardware/fpga_config.json` in force mode; in systemd mode `/etc/systemd/system/beamedge-server.service` is refreshed when its content changes) | Immediately (server restarts) |
+| Server upgrade/downgrade | Port `8081` (data) + `8080` (control) | `server`, `version.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, and a partial `configs/array_config.json` (package `format`/`info`, preserved `array` geometry) (and `configs/hardware/fpga_config.json` in force mode; in systemd mode `/etc/systemd/system/beamedge-server.service` is refreshed when its content changes) | Immediately (server restarts) |
 | Model update | Port `8080` control + `MODEL_DATA` | Configured RKNN model file | After server restart |
 | Array / FIR config update | Port `8080` control | `configs/array_config.json`, `configs/fir_config.json` (`length`) | After server restart |
 
 The server upgrade/downgrade flow never replaces the model or other configs;
-the hardware config is only replaced in force mode. The systemd unit
+`configs/array_config.json` is partially updated (package `beam_forming_array.format`
+and `format/info` sections are replaced while the installed `beam_forming_array.array`
+geometry is preserved), and the hardware config is only replaced in force mode. The systemd unit
 `/etc/systemd/system/beamedge-server.service` is generated on the board by
 `scripts/setup/install_server_service.sh` from the packaged template
 `scripts/setup/beamedge-server.service.template`. During an online update in
@@ -134,26 +136,30 @@ The old server then exits as the updater stops it. The updater:
      `server --server-config` process, and restarts with
      `scripts/runtime/run_server.sh` (setsid/nohup), logging to
      `.update/server.log`.
-3. Extracts `beamedge/server`, `beamedge/version.json`, the updater files
+3. Extracts `beamedge/server`, `beamedge/version.json`,
+   `beamedge/configs/array_config.json`, the updater files
    `beamedge/scripts/update/apply_update.sh` and
    `beamedge/scripts/update/beamedge-update-tool`,
    `beamedge/scripts/runtime/run_server.sh`,
    `beamedge/scripts/setup/beamedge-server.service.template`, `xdma.ko`,
    `beamedge/fftw3/` and `beamedge/rknpu2/` from the package and, in force
-   mode, also `beamedge/configs/hardware/fpga_config.json`; backs up the
-   current files into `.update/backup/`. In systemd mode, if the rendered
-   service unit differs from the installed
+   mode, also `beamedge/configs/hardware/fpga_config.json`. It prepares the
+   merged `array_config.json` with the package `format`/`info` and the
+   installed `beam_forming_array.array` geometry. Current files are backed up
+   into `.update/backup-<timestamp>-<from_version>.bak/`; in systemd mode, if
+   the rendered service unit differs from the installed
    `/etc/systemd/system/beamedge-server.service`, the installed unit is also
-   backed up to `.update/backup/beamedge-server.service`. The old helper copy
-   is used for the remainder of the running apply script so replacing the
-   helper does not affect the current transaction. The extracted
-   `run_server.sh` is checked with `bash -n`, the helper is checked by running
-   `--help`, and the service unit template is checked by rendering it.
+   backed up there. The old helper copy is used for the remainder of the
+   running apply script so replacing the helper does not affect the current
+   transaction. The extracted `run_server.sh` is checked with `bash -n`, the
+   helper is checked by running `--help`, and the service unit template is
+   checked by rendering it.
 4. Stops the running server.
 5. Atomically replaces `beamedge/server`, `beamedge/version.json`, the two
-   updater files, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` and
-   `rknpu2/` (and `configs/hardware/fpga_config.json` in force mode) using
-   temporary files/directories in `.update/`; no other file is touched.
+   updater files, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`,
+   `rknpu2/` and the merged `configs/array_config.json` (and
+   `configs/hardware/fpga_config.json` in force mode) using temporary
+   files/directories in `.update/`; no other file is touched.
 6. In systemd mode, if the service unit needs refreshing, atomically replaces
    `/etc/systemd/system/beamedge-server.service` via a temporary file in
    `/etc/systemd/system/` and runs `systemctl daemon-reload`. Identical units
@@ -165,7 +171,8 @@ The old server then exits as the updater stops it. The updater:
    must be alive and the control port from `configs/server_config.json` must
    accept a TCP connection.
 9. On success, writes `state: "success"`, removes the staged package and
-   metadata, and cleans up temporary files.
+   metadata, cleans up temporary files, and retains only the two most recent
+   `.bak` backup directories under `.update/`.
 10. On health-check failure (or replacement failure), normal mode restores the
     backed-up files and service unit (reloading systemd), and restarts the old
     version, writing `state: "rolled_back"` (or `failed` if the server cannot
