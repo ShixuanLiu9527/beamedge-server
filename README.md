@@ -134,7 +134,7 @@ The runtime configuration files are:
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA bus addresses, DMA and register layout |
 | `server_config.json` | TCP port, payload limit, queue depths, update port and update token |
-| `array_config.json` | Microphone array geometry, ADC channel assignment and ribbon mirror flag |
+| `array_config.json` | Microphone array geometry, ADC channel assignment, ribbon mirror flag and SPL calibration |
 | `fir_config.json` | FIR filter parameters (power-of-two `length` configurable via `set_fir_config`) |
 | `rknn_config.json` | Inference frequency range, frame time and model path |
 | `hybrid_default_config.json` | Sampling rate, target direction, wave velocity |
@@ -160,6 +160,7 @@ See [FPGA Tool Usage](docs/ug-fpga-tool.md) for details.
 - [Build Pipeline](docs/build_pipeline.md) - local build and GitHub release flows.
 - [Update Flow](docs/update_flow.md) - server update, model upload and array config flows.
 - [Network Protocol](docs/protocol_cmd.md)
+- [ADC Voltage to SPL](docs/adc_voltage_to_spl.md)
 - [FPGA Tool Manual](docs/ug-fpga-tool.md)
 - [Beamforming Simulation](tools/bf-sim/README.md) - Python model, formulas and result figures.
 

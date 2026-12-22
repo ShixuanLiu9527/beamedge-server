@@ -24,6 +24,7 @@ namespace beamedge
         aligned_vector<Eigen::MatrixXcd> covariance; /* In-band covariance matrices, size = f_count */
         Eigen::VectorXd frequency_list;              /* In-band bin frequencies, size = f_count */
         double fs;                                   /* Sampling frequency at snapshot time */
+        double spl_offset_db = 0.0;                  /* Offset added to 10*log10(scan power) to obtain dB SPL */
         int update_count = 0;                        /* Covariance update count at snapshot time, capped at M */
     };
 
@@ -74,6 +75,7 @@ namespace beamedge
         Eigen::MatrixXcd pre_delay_exp_arg;                      /* Predelay exp matrix */
         double fs;                                               /* Current sampling frequency */
         int signal_points;                                       /* Current signal points */
+        double signal_window_mean_square = 1.0;                  /* Mean square of the Hamming window applied before DFT */
         double work_freq_lo = 0.0;                               /* Work band lower boundary (Hz), <= 0 means no lower bound */
         double work_freq_hi = 0.0;                               /* Work band upper boundary (Hz), <= 0 means no upper bound */
         int work_bin_lo = 0;                                     /* First in-band bin (inclusive, includes FIR transition band) */
@@ -287,15 +289,18 @@ namespace beamedge
          * @brief Scan for position power.
          *
          * @note Power map = sum over in-band bins of w(f,s).H * R(f) * w(f,s), where w is the CBF scan weight.
+         * @note With log=true the result is dB SPL using the array sensitivity/op-amp gain and the
+         * @note one-sided Parseval/window scaling of the N-point FFT (see docs/adc_voltage_to_spl.md);
+         * @note with log=false the result is uncalibrated linear power.
          * @note Scan weights only depend on (fs, scan geometry, wave velocity) and are cached; they are
          * @note NOT recomputed unless `need_regenerate` is set or the cache key (fs / alt / az / wave_velocity /
          * @note frequency list) has changed.
          * @note Lock-free: reads only the caller-provided `snapshot` and the scan-only weight cache, so it
          * @note can be called outside any lock as long as scan calls do not overlap.
          *
-         * @param res output position power result. Size: alt.size()
-         * @param max_value output max power value in scan result. (optional, can be NULL)
-         * @param min_value output min power value in scan result. (optional, can be NULL)
+         * @param res output scan result (dB SPL when log=true). Size: alt.size()
+         * @param max_value output max value in scan result. (optional, can be NULL)
+         * @param min_value output min value in scan result. (optional, can be NULL)
          * @param alt altitude list (degree).
          * @param az azimuth list (degree).
          * @param wave_velocity wave velocity (m/s).
@@ -303,7 +308,7 @@ namespace beamedge
          * @param taper_type CBF scan amplitude taper type (ignored by MVDR-DL).
          * @param taper_sidelobe_db Chebyshev taper target sidelobe attenuation, dB.
          * @param need_regenerate true: regenerate scan weights, false: do not regenerate scan weights.
-         * @param log true: log, false: do not log.
+         * @param log true: output dB SPL, false: output linear power.
          * @param snapshot covariance snapshot captured by SnapshotScanCovariance().
          *
          * @retval true: success.
@@ -324,6 +329,12 @@ namespace beamedge
 
         /** @brief Reset all. */
         void ResetAll();
+
+        /** @brief Effective microphone sensitivity at 1 kHz from the loaded array config, dB re 1 V/Pa RMS. */
+        double SensitivityAt1kHzDb() const { return this->array.SensitivityAt1kHzDb(); }
+
+        /** @brief Effective op-amp gain from the loaded array config, V/V. */
+        double OpAmpGain() const { return this->array.OpAmpGain(); }
 
         /** @brief Beam forming element count. */
         int ElementCount() const;

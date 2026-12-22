@@ -2,6 +2,8 @@
     "beam_forming_array": {
         "format": {
             "max-element-position-error-radius": "unit: m",
+            "sensitivity-at-1kHz-dB": "unit: dB re 1 V/Pa RMS at 1 kHz",
+            "op-amp-gain": "unit: V/V linear gain from microphone output to ADC",
             "position-x": "unit: m",
             "position-y": "unit: m",
             "position-z": "unit: m",
@@ -10,6 +12,8 @@
         },
         "info": {
             "max-element-position-error-radius": "0.002",
+            "sensitivity-at-1kHz-dB": "-42.0",
+            "op-amp-gain": "92.92",
             "mirror": "false"
         },
         "array": [

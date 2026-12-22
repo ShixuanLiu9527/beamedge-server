@@ -359,6 +359,8 @@
 | `upper_frequency` | 频带上界 Hz |
 | `snapshot_window_size` | 协方差快照窗口大小 |
 | `covariance_average_index` | 协方差频域平均系数 |
+| `sensitivity-at-1kHz-dB` | 来自 `array_config.json` (`info`) 的 1 kHz 麦克风灵敏度, dB re 1 V/Pa RMS |
+| `op-amp-gain` | 来自 `array_config.json` (`info`) 的麦克风到 ADC 线性电压增益, V/V |
 
 错误: 正常情况下无.
 
@@ -565,21 +567,22 @@ payload 布局: 32 字节数据头, 后接 `data_points` 个 little-endian 无�
 | 4 | 4 | `data_points` | 本帧中的数值个数 |
 | 8 | 4 | `sample_rate_millihz` | 采样率 Hz × 1000 |
 | 12 | 4 | `alt_min_mdeg` | 有符号 int32, 最低仰角 度 × 1000 |
-| 16 | 4 | `min_power_mdb` | 有符号 int32, 最小功率 dB × 1000 |
-| 20 | 4 | `max_power_mdb` | 有符号 int32, 最大功率 dB × 1000 |
+| 16 | 4 | `min_power_mdb` | 有符号 int32, 最小 SPL dB × 1000 |
+| 20 | 4 | `max_power_mdb` | 有符号 int32, 最大 SPL dB × 1000 |
 | 24 | 4 | `scan_format` | `1 = uint16 min-max normalized` |
 | 28 | 4 | `reserved` | 保留, 0 |
 | 32 | `data_points * 2` | `values` | little-endian uint16 值, 范围 `[0, 65535]` |
 
 - `payload_bytes` 必须等于 `32 + data_points * 2`.
 - 客户端使用 `points_half` 和 `alt_min_mdeg` 生成同一套斐波那契扫描网格, 并用 `data_points` 校验实际点数.
-- 使用 `min_power_mdb` / `max_power_mdb` 还原 dB:
+- 使用 `min_power_mdb` / `max_power_mdb` 还原 dB SPL (字段名保持不变以兼容原有报文):
 
 ```text
-power_dB = min_power_mdb / 1000
-         + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
+spl_dB = min_power_mdb / 1000
+       + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
 ```
 
+- 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算 (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)). 客户端如需线性显示可去除对数: `10^(spl_dB / 10)`.
 - 帧头 `sequence` 每个扫描帧递增.
 - 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
 
@@ -817,6 +820,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - `get_array_config` 在 `params.array_config` 中返回当前保存的文件内容 (schema 与 `configs/array_config.json` 相同). 服务器升级进行中仍允许调用.
 - `set_array_config` 接收 `params.array_config` 完整 JSON 对象, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 并原子写入 `configs/array_config.json`. 不会重启正在运行的波束形成器; 结果包含 `"effective":"next_start"`. `beam_forming_array` schema 见 `configs/array_config.json`.
+- `beam_forming_array.info` 必须包含字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询.
 - `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
 
 ### 13.2 FIR 配置

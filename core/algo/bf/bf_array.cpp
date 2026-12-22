@@ -161,6 +161,18 @@ bool beamedge::BeamFormingArrayBase::LoadArrayFromJson(const std::string &filena
                                              info,
                                              "max-element-position-error-radius",
                                              true);
+    beamedge::__JsonStringParseFLOAT<double>(&this->sensitivity_at_1khz_db,
+                                             info,
+                                             "sensitivity-at-1kHz-dB",
+                                             true);
+    beamedge::__JsonStringParseFLOAT<double>(&this->op_amp_gain,
+                                             info,
+                                             "op-amp-gain",
+                                             true);
+    RUNTIME_CHECK(std::isfinite(this->sensitivity_at_1khz_db), "bf",
+                  " Invalid sensitivity-at-1kHz-dB in file: " + filename);
+    RUNTIME_CHECK(std::isfinite(this->op_amp_gain) && this->op_amp_gain > 0.0, "bf",
+                  " Invalid op-amp-gain in file: " + filename);
     bool mirror = false;
     if (info.contains("mirror"))
     {
