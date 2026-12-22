@@ -116,9 +116,9 @@ L_p(s)=P_{\mathrm{dB}}
 
 ### 5.1 Implementation Notes
 
-- `SCAN_DATA` carries `spl_dB` values (header `min_power_mdb` / `max_power_mdb`
-  are mdB SPL). Clients may un-log for a linear display with
-  `linear_power = 10^(spl_dB / 10)` (or `10^(spl_dB / 20)` for a pressure ratio).
+- `SCAN_DATA` carries dB SPL values in the min/max-normalized payload (header
+  fields `min_power_mdb` / `max_power_mdb` are mdB SPL). See
+  [Network Protocol](protocol_cmd.md) for the frame layout.
 - Because scan uses only the in-band covariance bins between
   `lower_frequency` and `upper_frequency`, the result is a band-limited SPL
   estimate. A source fully inside the band agrees with the block AC-RMS formula;
@@ -127,3 +127,24 @@ L_p(s)=P_{\mathrm{dB}}
   summed in-band power.
 - The scan output is clamped at a tiny positive floor before `log10` to avoid
   `-inf` for silent/all-zero bins.
+
+## 6. Client Scan Data Conversion
+
+`SCAN_DATA` payload values are min/max-normalized `uint16` values. The client first
+restores dB SPL using `min_power_mdb` and `max_power_mdb`:
+
+```text
+spl_dB = min_power_mdb / 1000
+       + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
+```
+
+Then convert to the desired linear representation:
+
+- Linear power / squared-pressure ratio (matches the client "linear power" mode):
+  `linear_power = 10^(spl_dB / 10)`, i.e. `(p / p0)^2`.
+- Linear pressure amplitude:
+  `p_ratio = 10^(spl_dB / 20)`, i.e. `p / p0`, and
+  `p_pa = 20e-6 * p_ratio`.
+
+Do not apply `10^(raw / ...)` directly to the normalized values; restore `spl_dB`
+using `min_power_mdb` and `max_power_mdb` first.

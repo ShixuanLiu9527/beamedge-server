@@ -7,7 +7,7 @@
 > Protocol version: 1
 > Transport: TCP, control port 8080 + update port 8081, little-endian
 > Implementation: `server/net/` (Asio 1.30.2, Standalone)
-> Related: [Update Flow](update_flow.md)
+> Related: [Update Flow](update_flow.md), [ADC Voltage to SPL](adc_voltage_to_spl.md)
 
 ## 1. Transport Model
 
@@ -362,6 +362,8 @@ Response `params`:
 | `sensitivity-at-1kHz-dB` | microphone sensitivity at 1 kHz from `array_config.json` (`info`), dB re 1 V/Pa RMS |
 | `op-amp-gain` | linear microphone-to-ADC voltage gain from `array_config.json` (`info`), V/V |
 
+The last two values calibrate the dB SPL scan output; see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the conversion formula.
+
 Errors: none normally.
 
 #### 4.6.3 Scan Control Commands
@@ -582,7 +584,8 @@ spl_dB = min_power_mdb / 1000
        + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
 ```
 
-- Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain` (see [ADC Voltage to SPL](adc_voltage_to_spl.md)). For a linear display the client may un-log with `10^(spl_dB / 10)`.
+- Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain`; see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the full conversion formula and client-side conversion.
+- After restoring `spl_dB`, convert to linear as needed: `linear_power = 10^(spl_dB / 10)` for linear power / squared-pressure ratio, or `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`) for linear pressure amplitude. Do not apply `10^(raw / ...)` directly to the normalized `raw` values.
 - Frame header `sequence` increments for each scan frame.
 - Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The push rate is limited to at most `SCAN_MAX_RATE_HZ` (60 Hz).
 

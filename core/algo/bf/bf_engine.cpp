@@ -500,11 +500,10 @@ bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot 
      * total_power is already the summed beamformed covariance power, so add the
      * calibration/window offset after converting it to 10*log10. */
     const double n = static_cast<double>(this->signal_points);
-    snapshot->spl_offset_db =
-        SPL_REFERENCE_OFFSET_DB
-        - 20.0 * std::log10(this->array.OpAmpGain())
-        - this->array.SensitivityAt1kHzDb()
-        - 10.0 * std::log10(0.5 * n * n * this->signal_window_mean_square);
+    snapshot->spl_offset_db = SPL_REFERENCE_OFFSET_DB -
+                              20.0 * std::log10(this->array.OpAmpGain()) -
+                              this->array.SensitivityAt1kHzDb() -
+                              10.0 * std::log10(0.5 * n * n * this->signal_window_mean_square);
     snapshot->update_count = this->covariance_update_count;
     return true;
 }

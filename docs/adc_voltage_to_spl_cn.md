@@ -112,10 +112,31 @@ L_p(s)=P_{\mathrm{dB}}
 
 ### 5.1 实现说明
 
-- `SCAN_DATA` 携带 `spl_dB` 数值 (数据头 `min_power_mdb` / `max_power_mdb` 为 mdB SPL).
-  客户端如需线性显示, 可去除对数: `linear_power = 10^(spl_dB / 10)`
-  (若希望得到声压比可使用 `10^(spl_dB / 20)`).
+- `SCAN_DATA` 的最小/最大值归一化载荷携带 dB SPL 数值 (数据头
+  `min_power_mdb` / `max_power_mdb` 为 mdB SPL), 报文布局见
+  [网络协议](protocol_cmd_cn.md).
 - 由于扫描只使用 `lower_frequency` 到 `upper_frequency` 之间的带内协方差频点,
   结果是带限 SPL 估计. 完全位于带内的信号与采样块交流 RMS 公式一致; 带外能量不计入.
 - 协方差频域平滑权重之和为 1, 因此不会改变带内总功率.
 - 扫描输出在取 `log10` 前会钳位到很小的正下限, 避免静音或全零频点产生 `-inf`.
+
+## 6. 客户端扫描数据转换
+
+`SCAN_DATA` 载荷值是经过最小/最大值归一化的 `uint16` 数值. 客户端先使用
+`min_power_mdb` 和 `max_power_mdb` 还原 dB SPL:
+
+```text
+spl_dB = min_power_mdb / 1000
+       + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
+```
+
+然后按需要的线性表示转换:
+
+- 线性功率/声压平方比 (对应客户端现有线性功率模式):
+  `linear_power = 10^(spl_dB / 10)`, 即 `(p / p0)^2`.
+- 线性声压幅度:
+  `p_ratio = 10^(spl_dB / 20)`, 即 `p / p0`, 以及
+  `p_pa = 20e-6 * p_ratio`.
+
+不要直接对归一化值使用 `10^(raw / ...)`; 必须先通过 `min_power_mdb` 和
+`max_power_mdb` 还原 `spl_dB`.

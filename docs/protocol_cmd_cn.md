@@ -7,7 +7,7 @@
 > 协议版本: 1
 > 传输: TCP, 控制端口 8080 + 升级端口 8081, little-endian
 > 实现: `server/net/` (Asio 1.30.2, Standalone)
-> 相关文档: [更新流程](update_flow_cn.md)
+> 相关文档: [更新流程](update_flow_cn.md), [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)
 
 ## 1. 传输模型
 
@@ -362,6 +362,8 @@
 | `sensitivity-at-1kHz-dB` | 来自 `array_config.json` (`info`) 的 1 kHz 麦克风灵敏度, dB re 1 V/Pa RMS |
 | `op-amp-gain` | 来自 `array_config.json` (`info`) 的麦克风到 ADC 线性电压增益, V/V |
 
+后两个数值用于校准 dB SPL 扫描输出, 换算公式见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
+
 错误: 正常情况下无.
 
 #### 4.6.3 扫描控制命令
@@ -582,7 +584,8 @@ spl_dB = min_power_mdb / 1000
        + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
 ```
 
-- 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算 (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)). 客户端如需线性显示可去除对数: `10^(spl_dB / 10)`.
+- 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算; 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
+- 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
 - 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
 
