@@ -14,6 +14,10 @@
 # as .update/backup-<timestamp>-<from_version>.bak and only the two most recent
 # .bak directories are retained after a successful update.
 #
+# If the package contains a newer apply_update.sh / beamedge-update-tool, the
+# installed updater re-executes the package updater after verification so the
+# new updater logic takes effect in the same update transaction.
+#
 # JSON parsing/writing, config comparison, version checks and SHA-256 are
 # implemented by the companion C++ helper beamedge-update-tool in this directory;
 # this script only handles tar extraction and process/service orchestration.
@@ -25,12 +29,17 @@
 set -u -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BEAMEDGE_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+if [ -n "${BEAMEDGE_UPDATER_ROOT:-}" ]; then
+    BEAMEDGE_ROOT="${BEAMEDGE_UPDATER_ROOT}"
+else
+    BEAMEDGE_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+fi
 cd "${BEAMEDGE_ROOT}" || exit 1
 
-HELPER="${SCRIPT_DIR}/beamedge-update-tool"
+HELPER="${BEAMEDGE_UPDATER_HELPER:-${SCRIPT_DIR}/beamedge-update-tool}"
 STATE_FILE="${BEAMEDGE_ROOT}/update_state.json"
 STAGING_ROOT="${BEAMEDGE_ROOT}/.update"
+SELF_UPGRADE_TMPDIR="${BEAMEDGE_SELF_UPGRADE_TMPDIR:-}"
 PID_FILE="/run/beamedge.pid"
 SERVICE_NAME="beamedge-server"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -86,6 +95,15 @@ log()
 {
     echo "[update] $*"
 }
+
+cleanup_self_upgrade_tmp()
+{
+    if [ -n "${SELF_UPGRADE_TMPDIR}" ]; then
+        rm -rf -- "${SELF_UPGRADE_TMPDIR}" 2>/dev/null || true
+    fi
+}
+
+trap cleanup_self_upgrade_tmp EXIT
 
 write_state()
 {
@@ -232,6 +250,53 @@ verify_package()
     rm -rf "${tmp_dir}"
     log "package verified"
     return 0
+}
+
+upgrade_updater_if_needed()
+{
+    local action="$1"
+    if [ "${BEAMEDGE_SELF_UPGRADED:-0}" = "1" ]; then
+        return 0
+    fi
+    mkdir -p "${STAGING_ROOT}" || die "cannot create ${STAGING_ROOT}"
+    local tmp_dir
+    tmp_dir="$(mktemp -d "${STAGING_ROOT}/updater.XXXXXX")" || die "cannot create updater temp directory"
+    if ! tar -xzf "${PACKAGE}" -C "${tmp_dir}" --no-same-owner \
+            beamedge/scripts/update/apply_update.sh \
+            beamedge/scripts/update/beamedge-update-tool 2>/dev/null; then
+        rm -rf "${tmp_dir}"
+        log "package has no extractable updater; keeping installed updater"
+        return 0
+    fi
+    local new_script="${tmp_dir}/beamedge/scripts/update/apply_update.sh"
+    local new_helper="${tmp_dir}/beamedge/scripts/update/beamedge-update-tool"
+    if [ ! -f "${new_script}" ] || [ ! -f "${new_helper}" ] ||
+       ! bash -n "${new_script}" ||
+       ! chmod 0755 "${new_script}" "${new_helper}" 2>/dev/null ||
+       ! "${new_helper}" --help >/dev/null 2>&1; then
+        rm -rf "${tmp_dir}"
+        die "invalid updater script/helper in package"
+    fi
+    local installed_script="${BEAMEDGE_ROOT}/scripts/update/apply_update.sh"
+    local installed_helper="${BEAMEDGE_ROOT}/scripts/update/beamedge-update-tool"
+    if cmp -s "${new_script}" "${installed_script}" && cmp -s "${new_helper}" "${installed_helper}"; then
+        rm -rf "${tmp_dir}"
+        return 0
+    fi
+    log "package contains updated updater; re-executing package updater"
+    SELF_UPGRADE_TMPDIR="${tmp_dir}"
+    export BEAMEDGE_SELF_UPGRADED=1
+    export BEAMEDGE_UPDATER_ROOT="${BEAMEDGE_ROOT}"
+    export BEAMEDGE_UPDATER_HELPER="${new_helper}"
+    export BEAMEDGE_SELF_UPGRADE_TMPDIR="${tmp_dir}"
+    local args=(--package "${PACKAGE}" --sha256 "${EXPECTED_SHA256}")
+    if [ "${FORCE}" -eq 1 ]; then
+        args+=(--force)
+    fi
+    if [ "${action}" = "verify" ]; then
+        exec bash "${new_script}" --verify "${args[@]}"
+    fi
+    exec bash "${new_script}" --apply "${args[@]}"
 }
 
 is_systemd_mode()
@@ -450,6 +515,7 @@ on_apply_exit()
     if [ "${APPLY_ACTIVE}" -eq 1 ] && [ "${APPLY_FINALIZED}" -eq 0 ]; then
         write_state "failed" "updater exited before completing" "${TARGET_JSON}"
     fi
+    cleanup_self_upgrade_tmp
 }
 
 apply_update()
@@ -462,6 +528,7 @@ apply_update()
     trap on_apply_exit EXIT
 
     verify_package "${package}" "${expected_sha}" || return 1
+    upgrade_updater_if_needed apply
 
     FROM_VERSION="$("${HELPER}" get-version --root "${BEAMEDGE_ROOT}" 2>/dev/null || true)"
     if [ -z "${FROM_VERSION}" ]; then
@@ -765,6 +832,7 @@ fi
 case "${ACTION}" in
     verify)
         verify_package "${PACKAGE}" "${EXPECTED_SHA256}" || exit 1
+        upgrade_updater_if_needed verify
         ;;
     apply)
         apply_update "${PACKAGE}" "${EXPECTED_SHA256}" || exit 1

@@ -18,6 +18,7 @@
 - `sensitivity-at-1kHz-dB`: 麦克风在 1 kHz 处的有符号灵敏度, 单位 dB re 1 V/Pa RMS.
 - `op-amp-gain`: 从麦克风输出到 ADC 测量点的整体线性电压增益, 单位 V/V.
 - `voltage_samples`: ADC 测量点处的瞬时电压采样值, 单位 V.
+- 为兼容旧版本配置, `beam_forming_array.info` 中缺少上述任一字段时, 服务器使用默认值 `"0.0"` 和 `"1.0"`; 字段存在时必须能解析为有限数值, 且 `op-amp-gain` 必须为正.
 
 ## 2. 公式
 
