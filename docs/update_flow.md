@@ -308,7 +308,7 @@ range (`fir_length`, `fir_min_length`, `fir_max_length`).
 | `server/update/sha256.*` | SHA-256 implementation |
 | `server/server_core.cpp` | Control commands and signal stop on prepare |
 | `scripts/runtime/update/apply_update.sh` | Verification and apply/rollback orchestration |
-| `tools/update-tool/main.cpp` | C++ helper (`verify-sha256`, `verify-package`, `write-state`, `get-version`, `get-port`) |
+| `tools/update-tool/` | C++ helper split into CLI/package/file/version/state modules (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`); shared `tools/common/arg_parser.*` |
 | `beamedge/version.json` | Release metadata in the package |
 | `beamedge/update_state.json` | Persistent update state on the board |
 | `docs/protocol_cmd.md` | Wire protocol and command reference |

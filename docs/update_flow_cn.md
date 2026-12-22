@@ -267,7 +267,7 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
 | `server/update/sha256.*` | SHA-256 实现 |
 | `server/server_core.cpp` | 控制命令与 `update_prepare` 停机逻辑 |
 | `scripts/runtime/update/apply_update.sh` | 校验, 安装与回滚编排脚本 |
-| `tools/update-tool/main.cpp` | C++ 辅助工具 (`verify-sha256`, `verify-package`, `write-state`, `get-version`, `get-port`) |
+| `tools/update-tool/` | C++ 辅助工具, 拆分为 CLI/package/file/version/state 模块 (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`); 共享 `tools/common/arg_parser.*` |
 | `beamedge/version.json` | 发布包内的版本信息 |
 | `beamedge/update_state.json` | 板端持久化的升级状态 |
 | `docs/protocol_cmd_cn.md` | 线协议与命令参考 |

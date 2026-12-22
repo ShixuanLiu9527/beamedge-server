@@ -625,7 +625,8 @@ server/server_core.h/.cpp          # algorithm/configuration/command execution, 
 server/update/update_server.h/.cpp # update upload protocol server (port 8081)
 server/update/update_manager.h/.cpp # update state, staging, verification/apply launcher
 server/update/sha256.h/.cpp        # SHA-256 for model and update verification
-tools/update-tool/main.cpp         # C++ update helper (JSON/SHA-256/config checks, state writer)
+tools/update-tool/                 # C++ update helper (cli, package/file/version/state modules)
+tools/common/arg_parser.h/.cpp     # shared order-independent ArgParser
 scripts/runtime/update/apply_update.sh # independent updater orchestration; calls beamedge-update-tool
 server/test/mock_control_service.h  # mock control service
 server/test/mock_server.cpp         # board-less mock server
