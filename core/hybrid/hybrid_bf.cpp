@@ -151,6 +151,16 @@ uint32_t beamedge::HybridBeamformer::FIRMaximumLength() const
     return this->bf->FIRMaximumLength();
 }
 
+double beamedge::HybridBeamformer::SensitivityAt1kHzDb() const
+{
+    return this->bf->SensitivityAt1kHzDb();
+}
+
+double beamedge::HybridBeamformer::OpAmpGain() const
+{
+    return this->bf->OpAmpGain();
+}
+
 double beamedge::HybridBeamformer::InferenceFrameTimeMs() const
 {
     return this->fault_detector->FrameTimeMs();

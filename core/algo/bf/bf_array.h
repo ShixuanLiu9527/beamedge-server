@@ -82,7 +82,9 @@ namespace beamedge
     protected:
         aligned_vector<BeamFormingElement> element_array;
         double max_element_position_error = 0.0; /* all elements share the same position error radius, unit: m */
-        bool mirror = false;                      /* true: reverse hardware channel order for a flipped ribbon cable */
+        double sensitivity_at_1khz_db = 0.0;     /* microphone sensitivity at 1 kHz, unit: dB re 1 V/Pa RMS */
+        double op_amp_gain = 1.0;                /* linear voltage gain from microphone to ADC, unit: V/V */
+        bool mirror = false;                     /* true: reverse hardware channel order for a flipped ribbon cable */
 
     public:
         BeamFormingArrayBase() = default;
@@ -94,6 +96,8 @@ namespace beamedge
          *
          * @note Elements are sorted by ADC channel (A1..A8, B1..B8) after loading,
          * @note and the file must contain every ADC channel exactly once.
+         * @note info requires "sensitivity-at-1kHz-dB" and positive "op-amp-gain"
+         * @note (strings) for SPL calibration.
          * @note Optional info.mirror ("true"/"false") reverses the channel order
          * @note to compensate for a flipped ribbon cable.
          *
@@ -105,6 +109,12 @@ namespace beamedge
 
         /** @brief True when the array was loaded with the ribbon mirror flag enabled. */
         bool IsMirrored() const { return this->mirror; }
+
+        /** @brief Microphone sensitivity at 1 kHz, unit: dB re 1 V/Pa RMS. */
+        double SensitivityAt1kHzDb() const { return this->sensitivity_at_1khz_db; }
+
+        /** @brief Linear voltage gain from microphone output to ADC, unit: V/V. */
+        double OpAmpGain() const { return this->op_amp_gain; }
 
         BeamFormingElement &operator[](size_t idx) { return this->element_array[idx]; }
         const BeamFormingElement &operator[](size_t idx) const { return this->element_array[idx]; }

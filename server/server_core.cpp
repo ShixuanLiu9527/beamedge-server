@@ -1218,6 +1218,13 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
             config = this->bf_config_;
         }
+        double sensitivity_at_1khz_db = 0.0;
+        double op_amp_gain = 1.0;
+        {
+            std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
+            sensitivity_at_1khz_db = this->beamformer_.SensitivityAt1kHzDb();
+            op_amp_gain = this->beamformer_.OpAmpGain();
+        }
         auto result = Ok();
         result.params["fs"] = std::to_string(config.fs);
         result.params["wave_velocity"] = std::to_string(config.bf_wave_velocity);
@@ -1225,6 +1232,8 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         result.params["upper_frequency"] = std::to_string(config.bf_freq__hi);
         result.params["snapshot_window_size"] = std::to_string(config.bf_cov_snapshots_window_size);
         result.params["covariance_average_index"] = std::to_string(config.bf_cov_freq_average_index);
+        result.params["sensitivity-at-1kHz-dB"] = std::to_string(sensitivity_at_1khz_db);
+        result.params["op-amp-gain"] = std::to_string(op_amp_gain);
         return result;
     }
     if (cmd == "enable_scan")

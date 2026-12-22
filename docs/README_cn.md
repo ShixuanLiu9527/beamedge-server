@@ -167,7 +167,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA 总线地址, DMA 与寄存器布局 |
 | `server_config.json` | TCP 端口, 最大负载, 队列长度, 升级端口与升级 token |
-| `array_config.json` | 麦克风阵列坐标、ADC 通道分配与排线镜像标志 |
+| `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长与模型路径 |
 | `hybrid_default_config.json` | 采样率, 目标指向, 声速等默认参数 |
@@ -193,6 +193,7 @@ sudo bash ./scripts/debug/mount_xdma.sh
 - [构建流程](build_pipeline_cn.md) - 本地构建与 GitHub Release 流程.
 - [更新流程](update_flow_cn.md) - 服务器升级, 模型上传与阵列配置流程.
 - [网络协议](protocol_cmd_cn.md)
+- [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)
 - [FPGA 工具手册](ug-fpga-tool_cn.md)
 
 ---

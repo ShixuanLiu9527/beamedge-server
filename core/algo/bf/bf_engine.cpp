@@ -9,6 +9,8 @@
 
 namespace
 {
+    constexpr double SPL_REFERENCE_OFFSET_DB = 93.9794; /* -20 * log10(20e-6 Pa) */
+
     /** @brief Worker chunks actually used by the shared engine pool. */
     int EffectiveWorkerCount(const std::shared_ptr<beamedge::ThreadPool> &pool)
     {
@@ -172,6 +174,10 @@ void beamedge::BeamFormingEngine::InputSignal(beamedge::SignalData &&signal)
         this->is_signal_empty = false;
         this->fs = signal_fs;
         this->signal_points = signal_points;
+        const Eigen::VectorXd window =
+            beamedge::GetWindow(beamedge::WindowType::SIG_WINDOW__HAMMING, this->signal_points);
+        this->signal_window_mean_square =
+            window.squaredNorm() / static_cast<double>(this->signal_points);
         this->signal_frequency_list = beamedge::GenerateRealFrequencyList(this->signal_points, this->fs);
         this->signal_frequency_list_complex = beamedge::GenerateComplexFrequencyList(this->signal_points, this->fs);
         this->UpdatePredelayExpMatrix();                              /* update matrix here */
@@ -489,6 +495,15 @@ bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot 
         snapshot->frequency_list(i) = this->signal_frequency_list(f_lo + i);
     }
     snapshot->fs = this->fs;
+    /* Parseval for the real Hamming-windowed N-point block, one-sided spectrum:
+     * sum_{k=0..N/2} |X(k)|^2 = N^2 * mean(w^2) / 2 * V_rms^2.
+     * total_power is already the summed beamformed covariance power, so add the
+     * calibration/window offset after converting it to 10*log10. */
+    const double n = static_cast<double>(this->signal_points);
+    snapshot->spl_offset_db = SPL_REFERENCE_OFFSET_DB -
+                              20.0 * std::log10(this->array.OpAmpGain()) -
+                              this->array.SensitivityAt1kHzDb() -
+                              10.0 * std::log10(0.5 * n * n * this->signal_window_mean_square);
     snapshot->update_count = this->covariance_update_count;
     return true;
 }
@@ -676,10 +691,9 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
     double min_power = total_power.minCoeff();
     if (log)
     {
-        if (min_power > 0.0)
-            total_power = total_power.array().log10() * 10.0; /* power -> dB */
-        else
-            total_power.setZero();
+        total_power = total_power.cwiseMax(1e-30);
+        total_power = total_power.array().log10() * 10.0; /* power -> dB */
+        total_power.array() += snapshot.spl_offset_db;    /* dB -> dB SPL */
         max_power = total_power.maxCoeff();
         min_power = total_power.minCoeff();
     }

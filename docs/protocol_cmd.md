@@ -7,7 +7,7 @@
 > Protocol version: 1
 > Transport: TCP, control port 8080 + update port 8081, little-endian
 > Implementation: `server/net/` (Asio 1.30.2, Standalone)
-> Related: [Update Flow](update_flow.md)
+> Related: [Update Flow](update_flow.md), [ADC Voltage to SPL](adc_voltage_to_spl.md)
 
 ## 1. Transport Model
 
@@ -359,6 +359,10 @@ Response `params`:
 | `upper_frequency` | upper band edge Hz |
 | `snapshot_window_size` | covariance snapshots window size |
 | `covariance_average_index` | covariance frequency averaging index |
+| `sensitivity-at-1kHz-dB` | microphone sensitivity at 1 kHz from `array_config.json` (`info`), dB re 1 V/Pa RMS |
+| `op-amp-gain` | linear microphone-to-ADC voltage gain from `array_config.json` (`info`), V/V |
+
+The last two values calibrate the dB SPL scan output; see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the conversion formula.
 
 Errors: none normally.
 
@@ -565,21 +569,23 @@ Payload layout: 32-byte data header followed by `data_points` little-endian unsi
 | 4 | 4 | `data_points` | number of values in this frame |
 | 8 | 4 | `sample_rate_millihz` | sampling frequency in Hz × 1000 |
 | 12 | 4 | `alt_min_mdeg` | signed int32, minimum altitude in degrees × 1000 |
-| 16 | 4 | `min_power_mdb` | signed int32, minimum power in dB × 1000 |
-| 20 | 4 | `max_power_mdb` | signed int32, maximum power in dB × 1000 |
+| 16 | 4 | `min_power_mdb` | signed int32, minimum SPL in dB × 1000 |
+| 20 | 4 | `max_power_mdb` | signed int32, maximum SPL in dB × 1000 |
 | 24 | 4 | `scan_format` | `1 = uint16 min-max normalized` |
 | 28 | 4 | `reserved` | reserved, zero |
 | 32 | `data_points * 2` | `values` | little-endian uint16 values in `[0, 65535]` |
 
 - `payload_bytes` must equal `32 + data_points * 2`.
 - Regenerate the same Fibonacci scan grid from `points_half` and `alt_min_mdeg`, then match the actual count with `data_points`.
-- Restore dB values from the normalized samples:
+- Restore dB SPL values from the normalized samples (the field names are kept for wire compatibility):
 
 ```text
-power_dB = min_power_mdb / 1000
-         + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
+spl_dB = min_power_mdb / 1000
+       + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
 ```
 
+- Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain`; see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the full conversion formula and client-side conversion.
+- After restoring `spl_dB`, convert to linear as needed: `linear_power = 10^(spl_dB / 10)` for linear power / squared-pressure ratio, or `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`) for linear pressure amplitude. Do not apply `10^(raw / ...)` directly to the normalized `raw` values.
 - Frame header `sequence` increments for each scan frame.
 - Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The push rate is limited to at most `SCAN_MAX_RATE_HZ` (60 Hz).
 
@@ -815,6 +821,7 @@ The new model takes effect after the server restarts (`restart_required` is `"1"
 
 - `get_array_config` returns the current saved file content in `params.array_config` (same JSON schema as `configs/array_config.json`). It is allowed while a server update is active.
 - `set_array_config` accepts `params.array_config` with the full JSON object, validates the array geometry with the same `BeamFormingArray` rules used at startup, and atomically writes `configs/array_config.json`. The running beamformer is not restarted; the result contains `"effective":"next_start"`. See `configs/array_config.json` for the `beam_forming_array` schema.
+- `beam_forming_array.info` requires string fields `sensitivity-at-1kHz-dB` (signed dB re 1 V/Pa RMS at 1 kHz) and `op-amp-gain` (linear V/V, must be positive); they calibrate the dB SPL scan output (see [ADC Voltage to SPL](adc_voltage_to_spl.md)) and are reported by `read_algorithm_parameters`.
 - `beam_forming_array.info.mirror` accepts `"true"` or `"false"` (default `"false"`). When `"true"`, the 16 ADC channels are mirrored (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`) to compensate for a flipped ribbon cable. Array element positions, steering vectors, predelay and FIR coefficients use the mirrored mapping without changing each element's `adc-channel` entry in the config file; `no_bf` raw channel selection remains in hardware ADC channel order.
 
 ### 13.2 FIR Configuration

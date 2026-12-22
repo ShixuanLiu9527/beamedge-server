@@ -253,6 +253,8 @@ namespace beamedge
         uint32_t FIRLength() const;
         uint32_t FIRMinimumLength() const;
         uint32_t FIRMaximumLength() const;
+        double SensitivityAt1kHzDb() const;
+        double OpAmpGain() const;
         double InferenceFrameTimeMs() const;
         uint32_t InferenceFrameSamples(double fs) const;
         uint32_t InferenceTensorLength() const;
