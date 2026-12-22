@@ -243,6 +243,51 @@ namespace
         }
     }
 
+    bool FindDeviceRegisterOffset(beamedge::FPGAController &controller,
+                                  ModuleId id,
+                                  const std::string &name,
+                                  uint32_t *offset)
+    {
+        switch (id)
+        {
+        case ModuleId::ADC:
+            return controller.dev__adc_controller.GetRegisterOffsetByName(name, offset);
+        case ModuleId::DMA:
+            return controller.dev__axi_dma.GetRegisterOffsetByName(name, offset);
+        case ModuleId::CBUF:
+            return controller.dev__circular_buffer.GetRegisterOffsetByName(name, offset);
+        case ModuleId::FIR:
+            return controller.dev__fir_filter_bank.GetRegisterOffsetByName(name, offset);
+        case ModuleId::PDLY:
+            return controller.dev__predelay_unit.GetRegisterOffsetByName(name, offset);
+        default:
+            return false;
+        }
+    }
+
+    bool ResolveOffset(beamedge::FPGAController &controller,
+                       const ModuleSpec &module,
+                       const std::string &text,
+                       uint32_t *offset,
+                       std::string *error)
+    {
+        if (ParseUInt32(text, offset))
+            return true;
+        if (module.kind == ModuleKind::DEVICE)
+        {
+            std::string name = ToUpper(text);
+            std::replace(name.begin(), name.end(), '-', '_');
+            if (FindDeviceRegisterOffset(controller, module.id, name, offset))
+                return true;
+            if (error)
+                *error = "unknown register '" + text + "' for module " + module.name;
+            return false;
+        }
+        if (error)
+            *error = "invalid offset: " + text;
+        return false;
+    }
+
     bool ReadMemoryWord(beamedge::FPGAController &controller, ModuleId id, uint32_t offset, uint32_t *value)
     {
         switch (id)
@@ -326,8 +371,8 @@ namespace
         out << "Usage: " << program << " <command> [arguments] [options]\n"
             << "\nCommands (options may appear anywhere in any order):\n"
             << "  list  <module>                                  List all device registers\n"
-            << "  read  <module> <offset>                         Read a device register or memory word\n"
-            << "  write <module> <offset> <value>                 Write a device register or memory word\n"
+            << "  read  <module> <offset|register>                Read a device register or memory word\n"
+            << "  write <module> <offset|register> <value>        Write a device register or memory word\n"
             << "  dump  <module> <file> --size BYTES [--offset OFF]  Read memory range to file\n"
             << "  load  <module> <file> [--offset OFF] [--size BYTES] Write file to memory (size defaults to file size)\n"
             << "\nModules:\n"
@@ -502,7 +547,7 @@ namespace
     {
         auto parser = MakeParser(program + " read", "Read a device register or a 32-bit memory word.");
         parser.AddPositional("module", true, "Device or memory module");
-        parser.AddPositional("offset", true, "Register/memory offset (hex or decimal, 4-byte aligned)");
+        parser.AddPositional("offset", true, "Register name (for devices), or register/memory offset");
         const int prepared = PrepareParser(parser, argc, argv);
         if (prepared >= 0)
             return prepared;
@@ -512,15 +557,16 @@ namespace
             std::cerr << "ERROR: unknown module: " << parser.Positionals()[0] << "\n";
             return 2;
         }
-        uint32_t offset = 0;
-        if (!ParseUInt32(parser.Positionals()[1], &offset))
-        {
-            std::cerr << "ERROR: invalid offset: " << parser.Positionals()[1] << "\n";
-            return 2;
-        }
         beamedge::FPGAController controller;
         if (!ConfigureController(&controller, parser.Get("config", kDefaultConfigPath)))
             return 1;
+        uint32_t offset = 0;
+        std::string error;
+        if (!ResolveOffset(controller, *module, parser.Positionals()[1], &offset, &error))
+        {
+            std::cerr << "ERROR: " << error << "\n";
+            return 2;
+        }
         return ExecuteRead(controller, *module, offset);
     }
 
@@ -528,7 +574,7 @@ namespace
     {
         auto parser = MakeParser(program + " write", "Write a device register or a 32-bit memory word.");
         parser.AddPositional("module", true, "Device or memory module");
-        parser.AddPositional("offset", true, "Register/memory offset (hex or decimal, 4-byte aligned)");
+        parser.AddPositional("offset", true, "Register name (for devices), or register/memory offset");
         parser.AddPositional("value", true, "Value to write (hex or decimal, 32-bit unsigned)");
         const int prepared = PrepareParser(parser, argc, argv);
         if (prepared >= 0)
@@ -539,21 +585,22 @@ namespace
             std::cerr << "ERROR: unknown module: " << parser.Positionals()[0] << "\n";
             return 2;
         }
+        beamedge::FPGAController controller;
+        if (!ConfigureController(&controller, parser.Get("config", kDefaultConfigPath)))
+            return 1;
         uint32_t offset = 0;
-        uint32_t value = 0;
-        if (!ParseUInt32(parser.Positionals()[1], &offset))
+        std::string error;
+        if (!ResolveOffset(controller, *module, parser.Positionals()[1], &offset, &error))
         {
-            std::cerr << "ERROR: invalid offset: " << parser.Positionals()[1] << "\n";
+            std::cerr << "ERROR: " << error << "\n";
             return 2;
         }
+        uint32_t value = 0;
         if (!ParseUInt32(parser.Positionals()[2], &value))
         {
             std::cerr << "ERROR: invalid value: " << parser.Positionals()[2] << "\n";
             return 2;
         }
-        beamedge::FPGAController controller;
-        if (!ConfigureController(&controller, parser.Get("config", kDefaultConfigPath)))
-            return 1;
         return ExecuteWrite(controller, *module, offset, value);
     }
 
@@ -678,9 +725,11 @@ namespace
             if (op == "R" && !parser.Has("offset"))
                 return ExecuteList(controller, *module);
             uint32_t offset = 0;
-            if (!parser.Has("offset") || !ParseUInt32(parser.Get("offset"), &offset))
+            std::string offset_error;
+            if (!parser.Has("offset") ||
+                !ResolveOffset(controller, *module, parser.Get("offset"), &offset, &offset_error))
             {
-                std::cerr << "ERROR: missing or invalid offset (-f)\n";
+                std::cerr << "ERROR: " << (offset_error.empty() ? "missing offset (-f)" : offset_error) << "\n";
                 return 2;
             }
             if (op == "R")

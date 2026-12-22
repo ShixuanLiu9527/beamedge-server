@@ -39,24 +39,30 @@ fpga_tool list dma
 fpga_tool list adc
 ```
 
-### `read <module> <offset>`
+### `read <module> <offset|register>`
 
 Read a device register, or a 32-bit word from a memory module.
 
 ```bash
 fpga_tool read adc 0x04
+fpga_tool read adc ADC_SCI
+fpga_tool read fir FIR_LEN
 fpga_tool read ddr 0x0c
 ```
 
-`offset` accepts hexadecimal (`0x...`) or decimal values and must be 4-byte
-aligned.
+For device modules, the second argument can be either a numeric offset
+(hexadecimal or decimal, 4-byte aligned) or a register name from the device
+register table (case-insensitive, `-` and `_` interchangeable; `list <module>`
+shows all names).
 
-### `write <module> <offset> <value>`
+### `write <module> <offset|register> <value>`
 
 Write a device register, or a 32-bit word to a memory module.
 
 ```bash
 fpga_tool write adc 0x0c 0x00
+fpga_tool write adc ADC_SCI 0x1F4
+fpga_tool write fir FIR_LEN 0x100
 fpga_tool write ddr 0x0c 0xFF
 ```
 

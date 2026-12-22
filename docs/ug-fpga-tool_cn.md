@@ -37,23 +37,29 @@ fpga_tool list dma
 fpga_tool list adc
 ```
 
-### `read <module> <offset>`
+### `read <module> <offset|register>`
 
 读取设备寄存器，或读取内存模块的一个 32 位字。
 
 ```bash
 fpga_tool read adc 0x04
+fpga_tool read adc ADC_SCI
+fpga_tool read fir FIR_LEN
 fpga_tool read ddr 0x0c
 ```
 
-`offset` 支持十六进制 (`0x...`) 或十进制，必须 4 字节对齐。
+设备模块的第二个参数既可以是数字偏移（十六进制或十进制，必须 4 字节对齐），
+也可以是设备寄存器表中的寄存器名（不区分大小写，`-` 和 `_` 等价；可用
+`list <module>` 查看全部名称）。
 
-### `write <module> <offset> <value>`
+### `write <module> <offset|register> <value>`
 
 写入设备寄存器，或向内存模块写入一个 32 位字。
 
 ```bash
 fpga_tool write adc 0x0c 0x00
+fpga_tool write adc ADC_SCI 0x1F4
+fpga_tool write fir FIR_LEN 0x100
 fpga_tool write ddr 0x0c 0xFF
 ```
 

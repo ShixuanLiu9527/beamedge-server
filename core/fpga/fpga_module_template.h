@@ -228,6 +228,23 @@ namespace beamedge
             return this->event_device_filename;
         }
 
+        /** @brief Resolve a configured register name to its register offset. */
+        bool GetRegisterOffsetByName(const std::string &name, uint32_t *offset) const
+        {
+            if (offset == nullptr)
+                return false;
+            std::unique_lock<std::mutex> lock(this->mut); /* LOCK */
+            for (const auto &reg : this->register_table)
+            {
+                if (reg.name == name)
+                {
+                    *offset = *(reg.offsetVal);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /** @brief Bind FPGA file manager. */
         bool BindFPGAFileManager(std::shared_ptr<FPGA_IOManagerForDevice> io_manager)
         {
