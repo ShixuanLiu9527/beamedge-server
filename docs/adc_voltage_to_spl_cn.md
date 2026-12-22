@@ -23,15 +23,15 @@
 
 令 `rms_voltage` 为 `voltage_samples` 去除样本均值后的交流 RMS 值. 取声压参考值 `20e-6 Pa`, 则:
 
-\[
+$$
 L_p\ [\mathrm{dB\ SPL}]
 =20\log_{10}\!\left(\frac{\mathrm{rms\_voltage}}{1\ \mathrm{V}}\right)
--20\log_{10}\!\left(\texttt{op-amp-gain}\right)
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}\!\left(\text{op-amp-gain}\right)
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
-其中常数 \(93.9794=-20\log_{10}(20\times10^{-6})\). 不需要更改两个参数的单位或名称.
+其中常数 $93.9794=-20\log_{10}(20\times10^{-6})$. 不需要更改两个参数的单位或名称.
 
 ## 3. 伪代码
 
@@ -73,42 +73,42 @@ RETURN spl_dB
 未归一化的单边 FFT `X(k)`. 引擎构造带内协方差矩阵 `R(k) = E[X(k) X(k)^H]`,
 并由 `ScanForPositionPower()` 累加带内频点的波束形成功率:
 
-\[
+$$
 P_{\mathrm{scan}}(s)
 =\sum_{k\in\mathcal{B}} \mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}
 \approx \sum_{k\in\mathcal{B}} |X_s(k)|^2
-\]
+$$
 
 对于去除均值并加 Hamming 窗的实数采样块, 由 Parseval 定理可得:
 
-\[
+$$
 \sum_{k=0}^{N/2}|X(k)|^2
 \approx \frac{N^2\overline{w^2}}{2}\,V_{\mathrm{rms}}^2
-\]
+$$
 
-其中 `1/2` 来自单边谱, \(\overline{w^2}=(1/N)\sum_n w[n]^2\), 对 `GetWindow()`
+其中 `1/2` 来自单边谱, $\overline{w^2}=(1/N)\sum_n w[n]^2$, 对 `GetWindow()`
 使用的 Hamming 窗在 `N = 1024` 时约为 `0.39919` (代码中按当前 `N` 由窗函数实际计算).
 将 `V_rms²` 代入 SPL 公式, 并使用已累加的扫描功率, 可得:
 
-\[
+$$
 L_p(s)\ [\mathrm{dB\ SPL}]
 =10\log_{10}P_{\mathrm{scan}}(s)
 -10\log_{10}\!\left(\frac{N^2\overline{w^2}}{2}\right)
--20\log_{10}\!\left(\texttt{op-amp-gain}\right)
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}\!\left(\text{op-amp-gain}\right)
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
-等价地, 令 \(P_{\mathrm{dB}}=10\log_{10}P_{\mathrm{scan}}\):
+等价地, 令 $P_{\mathrm{dB}}=10\log_{10}P_{\mathrm{scan}}$:
 
-\[
+$$
 L_p(s)=P_{\mathrm{dB}}
 -20\log_{10}N
 -10\log_{10}\!\left(\frac{\overline{w^2}}{2}\right)
--20\log_{10}(\texttt{op-amp-gain})
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}(\text{op-amp-gain})
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
 ### 5.1 实现说明
 

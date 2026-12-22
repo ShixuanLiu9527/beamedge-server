@@ -24,15 +24,15 @@ the extension used by the current FFT/covariance scan pipeline.
 
 Let `rms_voltage` be the AC RMS value of `voltage_samples`, after subtracting the sample mean. With the SPL reference pressure `20e-6 Pa`:
 
-\[
+$$
 L_p\ [\mathrm{dB\ SPL}]
 =20\log_{10}\!\left(\frac{\mathrm{rms\_voltage}}{1\ \mathrm{V}}\right)
--20\log_{10}\!\left(\texttt{op-amp-gain}\right)
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}\!\left(\text{op-amp-gain}\right)
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
-The constant is \(-20\log_{10}(20\times10^{-6})\). No change of units or renaming of the two parameters is required.
+The constant is $-20\log_{10}(20\times10^{-6})$. No change of units or renaming of the two parameters is required.
 
 ## 3. Pseudocode
 
@@ -76,43 +76,43 @@ one-sided FFT `X(k)`. The engine forms the in-band covariance matrices
 `R(k) = E[X(k) X(k)^H]`, and `ScanForPositionPower()` sums the beamformed power
 over the in-band bins:
 
-\[
+$$
 P_{\mathrm{scan}}(s)
 =\sum_{k\in\mathcal{B}} \mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}
 \approx \sum_{k\in\mathcal{B}} |X_s(k)|^2
-\]
+$$
 
 For the real AC-coupled, Hamming-windowed block, Parseval's relation gives:
 
-\[
+$$
 \sum_{k=0}^{N/2}|X(k)|^2
 \approx \frac{N^2\overline{w^2}}{2}\,V_{\mathrm{rms}}^2
-\]
+$$
 
 where `1/2` accounts for the one-sided spectrum and
-\(\overline{w^2}=(1/N)\sum_n w[n]^2\approx 0.39919\) for the Hamming window used
+$\overline{w^2}=(1/N)\sum_n w[n]^2\approx 0.39919$ for the Hamming window used
 by `GetWindow()` (the exact value is computed from the window at `N`). Substituting
 `V_rms²` into the SPL formula and using the already summed scan power gives:
 
-\[
+$$
 L_p(s)\ [\mathrm{dB\ SPL}]
 =10\log_{10}P_{\mathrm{scan}}(s)
 -10\log_{10}\!\left(\frac{N^2\overline{w^2}}{2}\right)
--20\log_{10}\!\left(\texttt{op-amp-gain}\right)
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}\!\left(\text{op-amp-gain}\right)
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
-Equivalently, with \(P_{\mathrm{dB}}=10\log_{10}P_{\mathrm{scan}}\):
+Equivalently, with $P_{\mathrm{dB}}=10\log_{10}P_{\mathrm{scan}}$:
 
-\[
+$$
 L_p(s)=P_{\mathrm{dB}}
 -20\log_{10}N
 -10\log_{10}\!\left(\frac{\overline{w^2}}{2}\right)
--20\log_{10}(\texttt{op-amp-gain})
--\texttt{sensitivity-at-1kHz-dB}
+-20\log_{10}(\text{op-amp-gain})
+-\text{sensitivity-at-1kHz-dB}
 +93.9794
-\]
+$$
 
 ### 5.1 Implementation Notes
 
