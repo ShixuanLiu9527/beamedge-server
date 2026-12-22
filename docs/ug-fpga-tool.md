@@ -4,108 +4,125 @@
 
 <b>English</b> &nbsp;|&nbsp; <a href="./ug-fpga-tool_cn.md">简体中文</a>
 
-## Command keys
+`fpga_tool` reads and writes FPGA registers and memory through XDMA. Load the
+XDMA driver first (`scripts/debug/mount_xdma.sh`).
 
-| Command | Description | Choices |
+Options and positional arguments can appear in any order after the command.
+Use `--` to pass a filename that starts with `-`. Run `fpga_tool --help` or
+`fpga_tool <command> --help` for built-in help.
+
+## Modules
+
+| Module | Type | Description |
 | :--- | :--- | :--- |
-| `-p` | operation | `r`: read, `w`: write, `l`: list all registers |
-| `-m` | module name | In device reading/writing - `adc`: ADC Controller, `dma`: AXI DMA, `cbuf`: Circular Buffer, `fir`: FIR Filter Bank, `pdly`: Pre-delay Unit.  In memory reading/writing - `ddr`: DDR RAM, `fir-bram`: FIR BRAM, `sg-bram`: SG BRAM, `cbuf-bram`: Circular Buffer BRAM |
-| `-f` | offset | address offset (register offset in devices/memory offset in memories). Note: must be 4 bytes alignment |
-| `-v` | value | value to write. Note: unsigned int 32 bits |
-| `-s` | transfer size | Note unsigned int 32 bits |
-| `-i`, `-o` | input/output file name | a valid file name |
+| `adc` | device | ADC Controller |
+| `dma` | device | AXI DMA |
+| `cbuf` | device | Circular Buffer |
+| `fir` | device | FIR Filter Bank |
+| `pdly` | device | Pre-delay Unit |
+| `ddr` | memory | DDR RAM |
+| `fir-bram` | memory | FIR coefficient BRAM |
+| `sg-bram` | memory | SG descriptor BRAM |
+| `cbuf-bram` | memory | Circular buffer BRAM |
 
-# Usage 1 - Read & Write device register
+Module names are case-insensitive; `_` and `-` are interchangeable
+(`sg_bram` and `sg-bram` are equivalent).
 
-### *Read registers of `ADC Controller`*
+## Commands
 
-register offset = `0x04`  
-module name = `adc`  
+### `list <module>`
+
+List all registers of a device module.
 
 ```bash
-controller -p r -m adc -f 0x04  # argc = 7
+fpga_tool list dma
+fpga_tool list adc
 ```
 
-### *List all register of `DMA`*
+### `read <module> <offset|register>`
 
-module name = `dma`  
+Read a device register, or a 32-bit word from a memory module.
 
 ```bash
-controller -p l -m dma  # argc = 5
-controller -p r -m dma  # argc = 5
+fpga_tool read adc 0x04
+fpga_tool read adc ADC_SCI
+fpga_tool read fir FIR_LEN
+fpga_tool read ddr 0x0c
 ```
 
-### *Write value to registers of `ADC Controller`*
+For device modules, the second argument can be either a numeric offset
+(hexadecimal or decimal, 4-byte aligned) or a register name from the device
+register table (case-insensitive, `-` and `_` interchangeable; `list <module>`
+shows all names).
 
-register offset = `0x0c`  
-module name = `adc`  
-write value = `0x00`  
+### `write <module> <offset|register> <value>`
+
+Write a device register, or a 32-bit word to a memory module.
 
 ```bash
-controller -p w -m adc -f 0x0c -v 0x00  # argc = 9
+fpga_tool write adc 0x0c 0x00
+fpga_tool write adc ADC_SCI 0x1F4
+fpga_tool write fir FIR_LEN 0x100
+fpga_tool write ddr 0x0c 0xFF
 ```
 
-# Usage 2 - Read & Write word in memory
+`value` is a 32-bit unsigned integer in hexadecimal or decimal.
 
-### *Read word from DDR*
+### `dump <module> <file> --size <bytes> [--offset <offset>]`
 
-memory offset = `0x0c`  
-module name = `ddr`  
+Read a memory range into a file.
 
 ```bash
-controller -p r -m ddr -f 0x0c  # argc = 7
+fpga_tool dump sg-bram r_data.bin --size 65536 --offset 0
+fpga_tool dump ddr dump.bin --size 4096
 ```
 
-### *Write word to DDR*
+- `--size`, `-s`: transfer size in bytes (required)
+- `--offset`, `-f`: memory offset in bytes (default `0`)
+- `--config`, `-c`: FPGA config JSON
+  (default `./configs/hardware/fpga_config.json`)
 
-memory offset = `0x0c`  
-module name = `ddr`  
-write value = `0xFF`  
+### `load <module> <file> [--offset <offset>] [--size <bytes>]`
+
+Write file contents into a memory module.
 
 ```bash
-controller -p w -m ddr -f 0x0c -v 0xFF  # argc = 9
+fpga_tool load sg-bram w_data.bin
+fpga_tool load sg-bram w_data.bin --offset 0x04 --size 1024
 ```
 
-# Usage 3 - Read & Write data in memory
+- If `--size` is omitted, the whole input file size is used.
+- `--offset`, `-f`: memory offset in bytes (default `0`)
+- `--config`, `-c`: FPGA config JSON
+  (default `./configs/hardware/fpga_config.json`)
 
-### *Read data from memory to file*
+## Common Options
 
-memory offset = `0x00`  
-module name = `sg_bram`  
-transfer size = `65536`  
-output file = `r_data.bin`  
+| Option | Description |
+| :--- | :--- |
+| `-c`, `--config <file>` | FPGA config JSON (default `./configs/hardware/fpga_config.json`) |
+| `-h`, `--help` | Show help |
 
-```bash
-controller -p r -m sg_bram -f 0x00 -s 65536 -o r_data.bin  # argc = 11
+## Legacy Flags
+
+The previous flag interface is still accepted, with arguments in any order:
+
+```text
+-p, --op      r / w / l  (also accepts read / write / list)
+-m, --module  module name
+-f, --offset  register or memory offset
+-v, --value   value to write
+-s, --size    transfer size (or FILE_SIZE for load)
+-i, --input   input file
+-o, --output  output file
 ```
 
-if `memory offset = 0`, then `-f` can be ignored:  
+Examples:
 
 ```bash
-controller -p r -m sg_bram -s 65536 -o r_data.bin  # argc = 9
-```
-
-### *Write file data to memory*
-
-memory offset = `0x04`  
-module name = `sg_bram`  
-transfer size = `1024`  
-input file = `w_data.bin`  
-
-```bash
-controller -p w -m sg_bram -f 0x04 -s 1024 -i w_data.bin  # argc = 11
-```
-
-if `memory offset = 0`, then `-f` can be ignored.  
-
-```bash
-controller -p w -m sg_bram -s 1024 -i w_data.bin  # argc = 9
-```
-
-if `memory offset = 0` and `transfer size = size of write data file`, then `-f` and `-s` can be ignored:  
-
-```bash
-controller -p w -m sg_bram -i w_data.bin  # argc = 7
+fpga_tool -m adc -f 0x04 -p r
+fpga_tool -o r_data.bin -s 65536 -m sg_bram -p r -f 0
+fpga_tool -i w_data.bin -m sg_bram -p w
 ```
 
 ---

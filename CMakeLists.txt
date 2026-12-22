@@ -24,13 +24,21 @@ add_subdirectory(tools/fpga-cli)
 # Small host/board helper used by the shell updater for JSON/SHA-256/config
 # verification and update state writing.
 add_executable(beamedge_update_tool
+    tools/common/arg_parser.cpp
+    tools/update-tool/cli.cpp
+    tools/update-tool/file_utils.cpp
     tools/update-tool/main.cpp
+    tools/update-tool/package_ops.cpp
+    tools/update-tool/state_writer.cpp
+    tools/update-tool/version_info.cpp
     server/update/sha256.cpp)
 set_target_properties(beamedge_update_tool PROPERTIES OUTPUT_NAME "beamedge-update-tool")
 target_include_directories(beamedge_update_tool PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
-    ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/nlohmann)
+    ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/nlohmann
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/update-tool)
 target_compile_features(beamedge_update_tool PRIVATE cxx_std_17)
 if(NOT MSVC)
     target_compile_options(beamedge_update_tool PRIVATE -Wall -Wextra)

@@ -1,6 +1,6 @@
 {
     "fs": {
-        "value": "60000.0",
+        "value": "100000.0",
         "unit": "Hz",
         "description": "sampling frequency"
     },
@@ -20,12 +20,12 @@
         "description": "wave velocity, e.g. 346.0 for speed of sound in air"
     },
     "bf_freq__lo": {
-        "value": "500.0",
+        "value": "50.0",
         "unit": "Hz",
         "description": "lower boundary of beam former work frequency"
     },
     "bf_freq__hi": {
-        "value": "3000.0",
+        "value": "10000.0",
         "unit": "Hz",
         "description": "upper boundary of beam former work frequency"
     },

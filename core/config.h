@@ -39,7 +39,7 @@
  * @defgroup Physical parameters.
  */
 #define DEFAULT_WAVE_VELOCITY 346.0        /* Wave velocity of the sound */
-#define DEFAULT_SAMPLING_FREQUENCY 60000.0 /* Default sampling frequency (Hz) */
+#define DEFAULT_SAMPLING_FREQUENCY 100000.0 /* Default sampling frequency (Hz) */
 #define MIN_SAMPLING_FREQUENCY 10.0        /* Minimum supported sampling frequency (Hz) */
 #define MIN_BEAMFORMER_FREQUENCY 10.0      /* Minimum lower/upper band edge (Hz) */
 #define MIN_COVARIANCE_SNAPSHOT_WINDOW 1.0 /* Minimum covariance EMA snapshot window */

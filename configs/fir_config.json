@@ -1,5 +1,5 @@
 {
-    "length": "256",
+    "length": "512",
     "minimum-length": "16",
     "description": "length: FIR filter taps (power of two within [minimum-length, FIR_MAX_LEN register]); minimum-length: minimum supported FIR length"
 }

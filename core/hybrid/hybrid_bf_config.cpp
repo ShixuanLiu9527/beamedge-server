@@ -11,8 +11,8 @@ void beamedge::HybridBeamformerConfig::SetDefault()
     this->bf_target__alt = 90.0;               /* altitude (unit: degree) beam former pointing target */
     this->bf_target__az = 0.0;                 /* azimuth (unit: degree) beam former pointing target */
     this->bf_wave_velocity = 346.0;            /* wave velocity of sound */
-    this->bf_freq__lo = 500.0;                 /* lower boundary of beam former work frequency (unit: Hz) */
-    this->bf_freq__hi = 3000.0;                /* upper boundary of beam former work frequency (unit: Hz) */
+    this->bf_freq__lo = 50.0;                  /* lower boundary of beam former work frequency (unit: Hz) */
+    this->bf_freq__hi = 10000.0;               /* upper boundary of beam former work frequency (unit: Hz) */
     this->bf_cov_snapshots_window_size = 30.0; /* Snapshots window size (to fit covariance matrix) */
     this->bf_cov_freq_average_index = 0.8;     /* frequency average index (to fit covariance matrix) */
     this->dma__buffer_points = 0; /* Derived from fs in UpdateDmaBufferParameters() */

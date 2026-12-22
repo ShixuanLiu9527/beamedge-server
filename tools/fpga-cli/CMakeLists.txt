@@ -23,11 +23,12 @@ include_directories(
     ${PROJECT_ROOT}/core
     ${PROJECT_ROOT}/3rdparty/
     ${PROJECT_ROOT}/3rdparty/eigen
+    ${PROJECT_ROOT}/tools/common
 )
 
 file(GLOB_RECURSE FPGA_SRC "${PROJECT_ROOT}/core/fpga/*.cpp")
 file(GLOB_RECURSE MISC_SRC "${PROJECT_ROOT}/core/misc/*.cpp")
 
-add_executable(fpga_tool main.cpp fpga_tool.cpp ${FPGA_SRC} ${MISC_SRC})
+add_executable(fpga_tool main.cpp fpga_tool.cpp ${PROJECT_ROOT}/tools/common/arg_parser.cpp ${FPGA_SRC} ${MISC_SRC})
 
 target_link_libraries(fpga_tool PRIVATE m Threads::Threads)
