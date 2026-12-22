@@ -284,7 +284,8 @@ void beamedge::cli::ArgParser::PrintHelp(std::ostream &out) const
 {
     out << "Usage: " << this->UsageLine() << "\n";
     if (!this->description_.empty())
-        out << "\n" << this->description_ << "\n";
+        out << "\n"
+            << this->description_ << "\n";
 
     if (!this->positionals_specs_.empty())
     {
