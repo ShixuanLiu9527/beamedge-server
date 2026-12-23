@@ -64,71 +64,44 @@ bool beamedge::HybridBeamformerConfig::FromJson(const std::string &json_filename
         RUNTIME_CHECK(false, "hybrid", "Failed to data from: " + json_filename);
     }
     RUNTIME_CHECK(json_data.is_object(), "hybrid", "Hybrid config must be a JSON object: " + json_filename);
-    if (json_data.contains("fs"))
+    const struct
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->fs,
-                                              json_data["fs"], "value", true);
-        this->mask.m_fs = true;
+        const char *name;
+        double *value;
+        bool *mask;
+    } double_fields[] = {
+        {"fs", &this->fs, &this->mask.m_fs},
+        {"bf_target__alt", &this->bf_target__alt, &this->mask.m_bf_target__alt},
+        {"bf_target__az", &this->bf_target__az, &this->mask.m_bf_target__az},
+        {"bf_wave_velocity", &this->bf_wave_velocity, &this->mask.m_bf_wave_velocity},
+        {"bf_freq__lo", &this->bf_freq__lo, &this->mask.m_bf_freq__lo},
+        {"bf_freq__hi", &this->bf_freq__hi, &this->mask.m_bf_freq__hi},
+        {"bf_cov_snapshots_window_size", &this->bf_cov_snapshots_window_size, &this->mask.m_bf_cov_snapshots_window_size},
+        {"bf_cov_freq_average_index", &this->bf_cov_freq_average_index, &this->mask.m_bf_cov_freq_average_index},
+    };
+    for (const auto &field : double_fields)
+    {
+        if (!json_data.contains(field.name))
+            continue;
+        beamedge::__JsonStringParseFLOAT<double>(field.value, json_data, field.name, true);
+        *field.mask = true;
     }
-    if (json_data.contains("bf_target__alt"))
+    const struct
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_target__alt,
-                                              json_data["bf_target__alt"], "value", true);
-        this->mask.m_bf_target__alt = true;
-    }
-    if (json_data.contains("bf_target__az"))
+        const char *name;
+        uint32_t *value;
+        bool *mask;
+    } uint_fields[] = {
+        {"dma__buffer_points", &this->dma__buffer_points, &this->mask.m_dma__buffer_points},
+        {"dma__buffer_count", &this->dma__buffer_count, &this->mask.m_dma__buffer_count},
+        {"queue__cbuf_queue_size", &this->queue__cbuf_queue_size, &this->mask.m_queue__cbuf_queue_size},
+    };
+    for (const auto &field : uint_fields)
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_target__az,
-                                              json_data["bf_target__az"], "value", true);
-        this->mask.m_bf_target__az = true;
-    }
-    if (json_data.contains("bf_wave_velocity"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_wave_velocity,
-                                              json_data["bf_wave_velocity"], "value", true);
-        this->mask.m_bf_wave_velocity = true;
-    }
-    if (json_data.contains("bf_freq__lo"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_freq__lo,
-                                              json_data["bf_freq__lo"], "value", true);
-        this->mask.m_bf_freq__lo = true;
-    }
-    if (json_data.contains("bf_freq__hi"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_freq__hi,
-                                              json_data["bf_freq__hi"], "value", true);
-        this->mask.m_bf_freq__hi = true;
-    }
-    if (json_data.contains("bf_cov_snapshots_window_size"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_cov_snapshots_window_size,
-                                              json_data["bf_cov_snapshots_window_size"], "value", true);
-        this->mask.m_bf_cov_snapshots_window_size = true;
-    }
-    if (json_data.contains("bf_cov_freq_average_index"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_cov_freq_average_index,
-                                              json_data["bf_cov_freq_average_index"], "value", true);
-        this->mask.m_bf_cov_freq_average_index = true;
-    }
-    if (json_data.contains("dma__buffer_points"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->dma__buffer_points,
-                                              json_data["dma__buffer_points"], "value", true);
-        this->mask.m_dma__buffer_points = true;
-    }
-    if (json_data.contains("dma__buffer_count"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->dma__buffer_count,
-                                              json_data["dma__buffer_count"], "value", true);
-        this->mask.m_dma__buffer_count = true;
-    }
-    if (json_data.contains("queue__cbuf_queue_size"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->queue__cbuf_queue_size,
-                                              json_data["queue__cbuf_queue_size"], "value", true);
-        this->mask.m_queue__cbuf_queue_size = true;
+        if (!json_data.contains(field.name))
+            continue;
+        beamedge::__JsonStringParseINT<uint32_t>(field.value, json_data, field.name, true);
+        *field.mask = true;
     }
     this->UpdateDmaBufferParameters();
     return true;
