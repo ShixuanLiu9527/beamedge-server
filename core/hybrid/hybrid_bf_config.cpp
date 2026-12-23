@@ -7,17 +7,17 @@
 
 void beamedge::HybridBeamformerConfig::SetDefault()
 {
-    this->fs = DEFAULT_SAMPLING_FREQUENCY;     /* sampling frequency (unit: Hz) */
-    this->bf_target__alt = 90.0;               /* altitude (unit: degree) beam former pointing target */
-    this->bf_target__az = 0.0;                 /* azimuth (unit: degree) beam former pointing target */
-    this->bf_wave_velocity = 346.0;            /* wave velocity of sound */
-    this->bf_freq__lo = 50.0;                  /* lower boundary of beam former work frequency (unit: Hz) */
-    this->bf_freq__hi = 10000.0;               /* upper boundary of beam former work frequency (unit: Hz) */
-    this->bf_cov_snapshots_window_size = 30.0; /* Snapshots window size (to fit covariance matrix) */
-    this->bf_cov_freq_average_index = 0.8;     /* frequency average index (to fit covariance matrix) */
+    this->fs = DEFAULT_SAMPLING_FREQUENCY;
+    this->bf_target__alt = DEFAULT_BF_TARGET_ALT;
+    this->bf_target__az = DEFAULT_BF_TARGET_AZ;
+    this->bf_wave_velocity = DEFAULT_WAVE_VELOCITY;
+    this->bf_freq__lo = DEFAULT_BF_FREQ_LO;
+    this->bf_freq__hi = DEFAULT_BF_FREQ_HI;
+    this->bf_cov_snapshots_window_size = DEFAULT_COVARIANCE_SNAP_WINDOW_SIZE;
+    this->bf_cov_freq_average_index = DEFAULT_ADJACENT_FREQ_AVERAGE_INDEX;
     this->dma__buffer_points = 0; /* Derived from fs in UpdateDmaBufferParameters() */
     this->dma__buffer_count = 0;  /* Derived from fs in UpdateDmaBufferParameters() */
-    this->queue__cbuf_queue_size = 4; /* [internal param] depth of multi-channel data queue */
+    this->queue__cbuf_queue_size = DEFAULT_CBUF_QUEUE_SIZE;
     this->UpdateDmaBufferParameters();
 }
 
@@ -43,9 +43,17 @@ void beamedge::HybridBeamformerConfig::UpdateDmaBufferParameters(uint32_t max_de
 
 bool beamedge::HybridBeamformerConfig::FromJson(const std::string &json_filename)
 {
-    std::ifstream f;
-    f.open(json_filename);
-    RUNTIME_CHECK(f.is_open(), "hybrid", "Cannot open file: " + json_filename);
+    /* All defaults live in SetDefault(); this optional file only overrides
+     * fields that it explicitly contains. */
+    this->SetDefault();
+    this->ResetMask(false);
+    if (json_filename.empty())
+        return true;
+    std::ifstream f(json_filename);
+    if (!f.is_open())
+        return true;
+    if (f.peek() == std::ifstream::traits_type::eof())
+        return true;
     nlohmann::json json_data;
     try
     {
@@ -55,9 +63,7 @@ bool beamedge::HybridBeamformerConfig::FromJson(const std::string &json_filename
     {
         RUNTIME_CHECK(false, "hybrid", "Failed to data from: " + json_filename);
     }
-    /* Parse each field, set the corresponding mask if found. */
-    this->SetDefault();
-    this->ResetMask(false);
+    RUNTIME_CHECK(json_data.is_object(), "hybrid", "Hybrid config must be a JSON object: " + json_filename);
     if (json_data.contains("fs"))
     {
         beamedge::__JsonStringParseFLOAT<double>(&this->fs,

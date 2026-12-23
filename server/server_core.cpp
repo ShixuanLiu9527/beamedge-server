@@ -673,7 +673,7 @@ void beamedge::ServerCore::InitSystemConfigFiles(const beamedge::SystemConfigFil
         }
         {
             std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
-            config_result &= this->bf_config_.FromJson(config.hybrid_default_config_json);
+            config_result &= this->bf_config_.FromJson(config.hybrid_override_config_json);
             this->UpdateDmaBufferConfig(&this->bf_config_);
         }
         RUNTIME_CHECK(config_result, "server", "Config error.");

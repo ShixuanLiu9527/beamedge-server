@@ -1,7 +1,8 @@
 """Simulation configuration.
 
 Defaults mirror the board-side server configuration:
-    configs/hybrid_default_config.json  (fs, band, covariance fitting)
+    src code defaults                  (fs, band, covariance fitting)
+    configs/hybrid_override_config.json (optional overrides)
     configs/fir_config.json            (FIR length)
     config.h                           (defaults) / array_config.json (geometry)
 """
@@ -15,7 +16,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_ARRAY_CONFIG = REPO_ROOT / "configs" / "array_config.json"
-DEFAULT_HYBRID_CONFIG = REPO_ROOT / "configs" / "hybrid_default_config.json"
+DEFAULT_HYBRID_CONFIG = REPO_ROOT / "configs" / "hybrid_override_config.json"
 DEFAULT_FIR_CONFIG = REPO_ROOT / "configs" / "fir_config.json"
 DEFAULT_FIGURE_DIR = Path(__file__).resolve().parent / "figures"
 
@@ -24,11 +25,11 @@ DEFAULT_FIGURE_DIR = Path(__file__).resolve().parent / "figures"
 class BeamformingConfig:
     """Signal-chain parameters (server side defaults)."""
 
-    fs: float = 50_000.0
-    frame_length: int = 8192                 # dma__buffer_points
+    fs: float = 100_000.0
+    frame_length: int = 10_000               # dma__buffer_points
     covariance_frames: int = 48              # frames accumulated before weights are used
-    fir_length: int = 256                    # configs/fir_config.json
-    work_band: tuple[float, float] = (500.0, 3000.0)
+    fir_length: int = 512                    # configs/fir_config.json
+    work_band: tuple[float, float] = (50.0, 10_000.0)
     wave_velocity: float = 346.0
     covariance_window: float = 30.0          # bf_cov_snapshots_window_size
     adjacent_frequency_average: float = 0.8  # bf_cov_freq_average_index
@@ -104,8 +105,10 @@ class SimulationConfig:
     array_config_path: Path = DEFAULT_ARRAY_CONFIG
 
 
-def _config_value(document: dict, key: str) -> str:
-    return str(document[key]["value"])
+def _config_value(document: dict, key: str, default: float) -> float:
+    if key not in document:
+        return default
+    return float(str(document[key]["value"]))
 
 
 def load_simulation_config(
@@ -114,8 +117,8 @@ def load_simulation_config(
     fir_config_path: Path = DEFAULT_FIR_CONFIG,
     algorithm: str = "dcrcb",
 ) -> SimulationConfig:
-    """Build the simulation chain from the board-side JSON configuration."""
-    hybrid = json.loads(hybrid_config_path.read_text(encoding="utf-8"))
+    """Build the simulation chain from code defaults plus optional JSON overrides."""
+    hybrid = json.loads(hybrid_config_path.read_text(encoding="utf-8")) if hybrid_config_path.exists() else {}
     fir = json.loads(fir_config_path.read_text(encoding="utf-8"))
 
     fir_length = int(fir["length"])
@@ -124,17 +127,19 @@ def load_simulation_config(
     if fir_length & (fir_length - 1):
         raise ValueError("fir_config.json length must be a power of two")
 
+    fs = _config_value(hybrid, "fs", 100_000.0)
+    default_frame_length = round(fs / 10.0 / 16.0) * 16
     beamforming = BeamformingConfig(
-        fs=float(_config_value(hybrid, "fs")),
-        frame_length=int(float(_config_value(hybrid, "dma__buffer_points"))),
+        fs=fs,
+        frame_length=int(_config_value(hybrid, "dma__buffer_points", float(default_frame_length))),
         fir_length=fir_length,
         work_band=(
-            float(_config_value(hybrid, "bf_freq__lo")),
-            float(_config_value(hybrid, "bf_freq__hi")),
+            _config_value(hybrid, "bf_freq__lo", 50.0),
+            _config_value(hybrid, "bf_freq__hi", 10_000.0),
         ),
-        wave_velocity=float(_config_value(hybrid, "bf_wave_velocity")),
-        covariance_window=float(_config_value(hybrid, "bf_cov_snapshots_window_size")),
-        adjacent_frequency_average=float(_config_value(hybrid, "bf_cov_freq_average_index")),
+        wave_velocity=_config_value(hybrid, "bf_wave_velocity", 346.0),
+        covariance_window=_config_value(hybrid, "bf_cov_snapshots_window_size", 30.0),
+        adjacent_frequency_average=_config_value(hybrid, "bf_cov_freq_average_index", 0.8),
         algorithm=algorithm,
     )
     return SimulationConfig(

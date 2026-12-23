@@ -224,7 +224,7 @@ sudo bash ./scripts/runtime/run_server.sh
 1. 卸载已加载的 `xdma` 模块;
 2. 以 `interrupt_mode=3`(MSI-X)加载 `xdma.ko`;
 3. 设置 FFTW/RKNN 动态库路径;
-4. 将 7 个配置文件路径传给 `server` 并启动.
+4. 将配置文件路径 (包括可选的 hybrid 覆盖配置路径) 传给 `server` 并启动.
 
 停止服务器时在运行终端按 `Ctrl+C` 即可; 驱动模块可用 `rmmod xdma` 卸载.
 
@@ -237,7 +237,7 @@ sudo bash ./scripts/runtime/run_server.sh
 | `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长, 模型路径 |
-| `hybrid_default_config.json` | 采样率, 目标指向, 声速等默认参数 |
+| `hybrid_override_config.json` (可选) | 板端可选的 hybrid 波束形成参数覆盖 (默认参数已内置在服务器代码中) |
 | `logger_config.json` | 日志输出目录 |
 
 ## 9. 主机侧网络测试

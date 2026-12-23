@@ -16,7 +16,8 @@ FIR filter bank, and the spatial scan.
 ../../.venv/bin/python main.py
 ```
 
-`main.py` reads `../../configs/hybrid_default_config.json`,
+`main.py` uses the built-in hybrid beamformer defaults (optionally overridden by
+`../../configs/hybrid_override_config.json` if present), plus
 `../../configs/fir_config.json` and `../../configs/array_config.json`.  The scene
 uses 2 mm maximum microphone position errors; DCRCB uses a 2 mm steering-error
 radius by default.  Each run draws a random source direction, three directional
