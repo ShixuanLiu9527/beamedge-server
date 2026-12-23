@@ -99,6 +99,7 @@ namespace beamedge
         bool scan_use_mvdr_dl;                                       /* controlled by mut_scan_opt */
         ScanTaperType scan_taper_type;                               /* controlled by mut_scan_opt */
         double scan_taper_sidelobe_db;                               /* controlled by mut_scan_opt */
+        ScanWeighting scan_weighting;                                /* controlled by mut_scan_opt */
         std::atomic<uint64_t> scan_generation{0};                    /* incremented when a new covariance snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
         std::atomic<uint64_t> scan_options_generation{0};            /* incremented when points/alt_min/wave velocity change */
         std::mutex mut_scan_snapshot;                                /* protects scan_snapshot */

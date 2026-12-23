@@ -517,6 +517,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                                                        bool use_mvdr_dl,
                                                        ScanTaperType taper_type,
                                                        double taper_sidelobe_db,
+                                                       ScanWeighting weighting,
                                                        bool need_regenerate,
                                                        bool log,
                                                        const ScanCovarianceSnapshot &snapshot)
@@ -531,6 +532,8 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
     int f_count = snapshot.covariance.size(); /* In-band frequency counts */
     /* M updates make the covariance full rank; fall back to CBF until then. */
     const bool use_capon = use_mvdr_dl && snapshot.update_count >= M;
+    const Eigen::VectorXd weighting_power =
+        beamedge::BuildScanWeightingPower(weighting, snapshot.frequency_list);
     /* Reuse per-call accumulators (single scan caller at a time). */
     Eigen::RowVectorXd &total_power = this->scan_total_power; /* Total power for each scan position */
     if (total_power.cols() != k)
@@ -637,7 +640,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                 break;
             }
             futures.emplace_back(this->thread_pool->enqueue(
-                [this, c, start, end, &snapshot, use_capon, M, cbf_scale]()
+                [this, c, start, end, &snapshot, &weighting_power, use_capon, M, cbf_scale]()
                 {
                     Eigen::RowVectorXd &acc = this->scan_partial_power[c];
                     Eigen::MatrixXcd &RW = this->scan_rw_scratch[c];
@@ -668,7 +671,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                                     denominator = (W.array().conjugate() * RW.array()).colwise().sum().real();
                                     if (RW.allFinite() && (denominator.array() > 0.0).all())
                                     {
-                                        acc += (1.0 / denominator.array()).matrix();
+                                        acc += (weighting_power(i) / denominator.array()).matrix();
                                         capon_ok = true;
                                     }
                                 }
@@ -677,7 +680,8 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                         if (!capon_ok)
                         {
                             RW.noalias() = R * W;
-                            acc += (W.array().conjugate() * RW.array()).colwise().sum().real().matrix() * cbf_scale;
+                            acc += (W.array().conjugate() * RW.array()).colwise().sum().real().matrix() *
+                                   (cbf_scale * weighting_power(i));
                         }
                     }
                 }));

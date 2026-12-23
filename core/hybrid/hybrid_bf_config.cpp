@@ -150,4 +150,5 @@ void beamedge::ScanningConfigMask::Reset(bool val)
     this->m_use_mvdr_dl = val;
     this->m_taper_type = val;
     this->m_taper_sidelobe_db = val;
+    this->m_weighting = val;
 }

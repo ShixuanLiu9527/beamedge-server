@@ -79,7 +79,7 @@ $$
 
 $$
 X_m(k)
-=\sum_{n=0}^{N-1} w[n]\,x_{m,\mathrm{ac}}[n]\,
+=\sum_{n=0}^{N-1} w[n]\cdot x_{m,\mathrm{ac}}[n]\cdot
 e^{-j2\pi kn/N},
 \qquad k=0,\ldots,N/2
 $$
@@ -99,7 +99,7 @@ $$
 
 $$
 \sum_{k=0}^{N/2}|X(k)|^2
-\approx \frac{N^2\overline{w^2}}{2}\,V_{\mathrm{rms}}^2
+\approx \frac{N^2\overline{w^2}}{2}\cdot V_{\mathrm{rms}}^2
 $$
 
 其中 `1/2` 来自单边谱, $\overline{w^2}=(1/N)\sum_n w[n]^2$, 对 `GetWindow()`
@@ -150,7 +150,7 @@ $$
 $$
 X_s(k)
 =\mathbf{w}_{k,s}^{H}\mathbf{X}(k)
-=\sum_{m=1}^{M}\tilde{w}_{m,s}\,a_{m,k,s}^{*}\,X_m(k)
+=\sum_{m=1}^{M}\tilde{w}_{m,s}\cdot a_{m,k,s}^{*}\cdot X_m(k)
 $$
 
 - 单频点 CBF 功率用协方差矩阵展开为:
@@ -159,8 +159,8 @@ $$
 P_k^{\mathrm{CBF}}(s)
 =\mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}
 =\sum_{m=1}^{M}\sum_{n=1}^{M}
-\tilde{w}_{m,s}\tilde{w}_{n,s}\,
-a_{m,k,s}^{*}\,R_{mn}(k)\,a_{n,k,s}
+\tilde{w}_{m,s}\tilde{w}_{n,s}\cdot
+a_{m,k,s}^{*}\cdot R_{mn}(k)\cdot a_{n,k,s}
 $$
 
 - 扫描总功率为:
@@ -214,7 +214,47 @@ $$
   残余噪声和对角加载会带来少量偏置, 低信噪比时更明显. 因此基于 Parseval 的
   SPL 标定公式同时适用于 CBF 和 MVDR-DL 扫描功率.
 
-### 5.2 实现说明
+### 5.2 频率计权
+
+扫描 SPL 支持 IEC 61672 频率计权, 在带内 FFT 频点求和前逐频点作用于功率:
+
+$$
+P_{\mathrm{scan},w}(s)
+=\sum_{k\in\mathcal{B}}G_w(f_k)P_k(s),
+\qquad
+G_w(f_k)=10^{L_w(f_k)/10}
+$$
+
+其中 $P_k(s)$ 是单频点 CBF 或 MVDR-DL 扫描功率, $L_w(f)$ 是频点 $f_k$ 处的
+计权响应 (dB). 同一组频点权重同时适用于 CBF 和 MVDR-DL 扫描, SPL 标定偏移不变.
+
+- **Z 计权**: 所有频率 $L_Z(f)=0$ dB, $G_Z(f)=1$, 即不记权 (平坦响应).
+- **A 计权** (IEC 61672):
+
+$$
+L_A(f)
+=20\log_{10}\left(
+\frac{12194^2 f^4}
+{(f^2+20.6^2)\sqrt{(f^2+107.7^2)(f^2+737.9^2)}(f^2+12194^2)}
+\right)+2.00
+$$
+
+- **B 计权** (IEC 61672):
+
+$$
+L_B(f)
+=20\log_{10}\left(
+\frac{12194^2 f^3}
+{(f^2+20.6^2)\sqrt{f^2+158.5^2}(f^2+12194^2)}
+\right)+0.17
+$$
+
+A 和 B 计权在 1 kHz 处均为 0 dB, 因此 1 kHz 校准器在 Z/A/B 模式下读数一致.
+计权限制在配置的扫描频带 `[lower_frequency, upper_frequency]` 内, 不会引入带外能量.
+客户端通过 `enable_scan` 的 `"weighting":"Z"|"A"|"B"` 选择计权方式, 通过
+`get_status` 的 `scan_weighting` 查询当前计权方式.
+
+### 5.3 实现说明
 
 - 代码实际按协方差形式 $\mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}$
   直接计算 CBF 功率, 并不会为每个扫描方向单独构造波束输出时域信号;
@@ -250,8 +290,8 @@ $$
 
 $$
 p_{\mathrm{rms}}
-= p_0\,10^{L_p/20}
-= (20\times10^{-6}\ \mathrm{Pa})\,10^{L_p/20}
+= p_0\cdot 10^{L_p/20}
+= (20\times10^{-6}\ \mathrm{Pa})\cdot 10^{L_p/20}
 $$
 
 对应的线性声压幅度比和声压平方 (功率) 比分别为:
