@@ -17,7 +17,7 @@ static void PrintUsage(const char *program)
               << "  --array-config <json>\n"
               << "  --fir-config <json>\n"
               << "  --inference-config <json>\n"
-              << "  --hybrid-bf-default-config <json>\n"
+              << "  --hybrid-bf-override-config <json>\n"
               << "  --logger-config <json>\n"
               << "  --no-self-test  disable the startup FPGA hardware self-test\n"
               << "  --help\n";
@@ -34,7 +34,7 @@ static void ParseArgs(const std::vector<std::string> &args,
                     args[5] == "--array-config" &&
                     args[7] == "--fir-config" &&
                     args[9] == "--inference-config" &&
-                    args[11] == "--hybrid-bf-default-config" &&
+                    args[11] == "--hybrid-bf-override-config" &&
                     args[13] == "--logger-config",
                 "beamedge-server", " Invalid command.");
     *enable_self_test = true;
@@ -48,7 +48,7 @@ static void ParseArgs(const std::vector<std::string> &args,
     configs->bf_array_config_json = args[6];
     configs->fir_config_json = args[8];
     configs->inference_model_config_json = args[10];
-    configs->hybrid_default_config_json = args[12];
+    configs->hybrid_override_config_json = args[12];
     configs->logger_configs.InitFromJson(args[14]);
 }
 

@@ -171,7 +171,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 | `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长与模型路径 |
-| `hybrid_default_config.json` | 采样率, 目标指向, 声速等默认参数 |
+| `hybrid_override_config.json` (可选) | 板端可选的 hybrid 波束形成参数覆盖 (默认参数已内置在服务器代码中) |
 | `logger_config.json` | 日志输出目录 |
 
 ## 网络协议

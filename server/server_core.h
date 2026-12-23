@@ -36,7 +36,7 @@ namespace beamedge
         std::string bf_array_config_json;
         std::string fir_config_json;
         std::string inference_model_config_json;
-        std::string hybrid_default_config_json;
+        std::string hybrid_override_config_json;
         SystemLoggerConfig logger_configs;
     };
 

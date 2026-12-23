@@ -44,6 +44,11 @@
 #define MIN_BEAMFORMER_FREQUENCY 10.0      /* Minimum lower/upper band edge (Hz) */
 #define MIN_COVARIANCE_SNAPSHOT_WINDOW 1.0 /* Minimum covariance EMA snapshot window */
 #define MAX_WAVE_VELOCITY 100000.0         /* Engineering upper bound for wave velocity (m/s) */
+#define DEFAULT_BF_TARGET_ALT 90.0         /* Default beamformer target altitude (deg) */
+#define DEFAULT_BF_TARGET_AZ 0.0           /* Default beamformer target azimuth (deg) */
+#define DEFAULT_BF_FREQ_LO 50.0            /* Default lower work frequency (Hz) */
+#define DEFAULT_BF_FREQ_HI 10000.0         /* Default upper work frequency (Hz) */
+#define DEFAULT_CBUF_QUEUE_SIZE 4          /* Default circular-buffer input queue depth */
 /**
  * @}
  */

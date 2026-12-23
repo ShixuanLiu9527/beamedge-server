@@ -7,17 +7,17 @@
 
 void beamedge::HybridBeamformerConfig::SetDefault()
 {
-    this->fs = DEFAULT_SAMPLING_FREQUENCY;     /* sampling frequency (unit: Hz) */
-    this->bf_target__alt = 90.0;               /* altitude (unit: degree) beam former pointing target */
-    this->bf_target__az = 0.0;                 /* azimuth (unit: degree) beam former pointing target */
-    this->bf_wave_velocity = 346.0;            /* wave velocity of sound */
-    this->bf_freq__lo = 50.0;                  /* lower boundary of beam former work frequency (unit: Hz) */
-    this->bf_freq__hi = 10000.0;               /* upper boundary of beam former work frequency (unit: Hz) */
-    this->bf_cov_snapshots_window_size = 30.0; /* Snapshots window size (to fit covariance matrix) */
-    this->bf_cov_freq_average_index = 0.8;     /* frequency average index (to fit covariance matrix) */
+    this->fs = DEFAULT_SAMPLING_FREQUENCY;
+    this->bf_target__alt = DEFAULT_BF_TARGET_ALT;
+    this->bf_target__az = DEFAULT_BF_TARGET_AZ;
+    this->bf_wave_velocity = DEFAULT_WAVE_VELOCITY;
+    this->bf_freq__lo = DEFAULT_BF_FREQ_LO;
+    this->bf_freq__hi = DEFAULT_BF_FREQ_HI;
+    this->bf_cov_snapshots_window_size = DEFAULT_COVARIANCE_SNAP_WINDOW_SIZE;
+    this->bf_cov_freq_average_index = DEFAULT_ADJACENT_FREQ_AVERAGE_INDEX;
     this->dma__buffer_points = 0; /* Derived from fs in UpdateDmaBufferParameters() */
     this->dma__buffer_count = 0;  /* Derived from fs in UpdateDmaBufferParameters() */
-    this->queue__cbuf_queue_size = 4; /* [internal param] depth of multi-channel data queue */
+    this->queue__cbuf_queue_size = DEFAULT_CBUF_QUEUE_SIZE;
     this->UpdateDmaBufferParameters();
 }
 
@@ -43,9 +43,17 @@ void beamedge::HybridBeamformerConfig::UpdateDmaBufferParameters(uint32_t max_de
 
 bool beamedge::HybridBeamformerConfig::FromJson(const std::string &json_filename)
 {
-    std::ifstream f;
-    f.open(json_filename);
-    RUNTIME_CHECK(f.is_open(), "hybrid", "Cannot open file: " + json_filename);
+    /* All defaults live in SetDefault(); this optional file only overrides
+     * fields that it explicitly contains. */
+    this->SetDefault();
+    this->ResetMask(false);
+    if (json_filename.empty())
+        return true;
+    std::ifstream f(json_filename);
+    if (!f.is_open())
+        return true;
+    if (f.peek() == std::ifstream::traits_type::eof())
+        return true;
     nlohmann::json json_data;
     try
     {
@@ -55,74 +63,45 @@ bool beamedge::HybridBeamformerConfig::FromJson(const std::string &json_filename
     {
         RUNTIME_CHECK(false, "hybrid", "Failed to data from: " + json_filename);
     }
-    /* Parse each field, set the corresponding mask if found. */
-    this->SetDefault();
-    this->ResetMask(false);
-    if (json_data.contains("fs"))
+    RUNTIME_CHECK(json_data.is_object(), "hybrid", "Hybrid config must be a JSON object: " + json_filename);
+    const struct
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->fs,
-                                              json_data["fs"], "value", true);
-        this->mask.m_fs = true;
+        const char *name;
+        double *value;
+        bool *mask;
+    } double_fields[] = {
+        {"fs", &this->fs, &this->mask.m_fs},
+        {"bf_target__alt", &this->bf_target__alt, &this->mask.m_bf_target__alt},
+        {"bf_target__az", &this->bf_target__az, &this->mask.m_bf_target__az},
+        {"bf_wave_velocity", &this->bf_wave_velocity, &this->mask.m_bf_wave_velocity},
+        {"bf_freq__lo", &this->bf_freq__lo, &this->mask.m_bf_freq__lo},
+        {"bf_freq__hi", &this->bf_freq__hi, &this->mask.m_bf_freq__hi},
+        {"bf_cov_snapshots_window_size", &this->bf_cov_snapshots_window_size, &this->mask.m_bf_cov_snapshots_window_size},
+        {"bf_cov_freq_average_index", &this->bf_cov_freq_average_index, &this->mask.m_bf_cov_freq_average_index},
+    };
+    for (const auto &field : double_fields)
+    {
+        if (!json_data.contains(field.name))
+            continue;
+        beamedge::__JsonStringParseFLOAT<double>(field.value, json_data, field.name, true);
+        *field.mask = true;
     }
-    if (json_data.contains("bf_target__alt"))
+    const struct
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_target__alt,
-                                              json_data["bf_target__alt"], "value", true);
-        this->mask.m_bf_target__alt = true;
-    }
-    if (json_data.contains("bf_target__az"))
+        const char *name;
+        uint32_t *value;
+        bool *mask;
+    } uint_fields[] = {
+        {"dma__buffer_points", &this->dma__buffer_points, &this->mask.m_dma__buffer_points},
+        {"dma__buffer_count", &this->dma__buffer_count, &this->mask.m_dma__buffer_count},
+        {"queue__cbuf_queue_size", &this->queue__cbuf_queue_size, &this->mask.m_queue__cbuf_queue_size},
+    };
+    for (const auto &field : uint_fields)
     {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_target__az,
-                                              json_data["bf_target__az"], "value", true);
-        this->mask.m_bf_target__az = true;
-    }
-    if (json_data.contains("bf_wave_velocity"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_wave_velocity,
-                                              json_data["bf_wave_velocity"], "value", true);
-        this->mask.m_bf_wave_velocity = true;
-    }
-    if (json_data.contains("bf_freq__lo"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_freq__lo,
-                                              json_data["bf_freq__lo"], "value", true);
-        this->mask.m_bf_freq__lo = true;
-    }
-    if (json_data.contains("bf_freq__hi"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_freq__hi,
-                                              json_data["bf_freq__hi"], "value", true);
-        this->mask.m_bf_freq__hi = true;
-    }
-    if (json_data.contains("bf_cov_snapshots_window_size"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_cov_snapshots_window_size,
-                                              json_data["bf_cov_snapshots_window_size"], "value", true);
-        this->mask.m_bf_cov_snapshots_window_size = true;
-    }
-    if (json_data.contains("bf_cov_freq_average_index"))
-    {
-        beamedge::__JsonStringParseFLOAT<double>(&this->bf_cov_freq_average_index,
-                                              json_data["bf_cov_freq_average_index"], "value", true);
-        this->mask.m_bf_cov_freq_average_index = true;
-    }
-    if (json_data.contains("dma__buffer_points"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->dma__buffer_points,
-                                              json_data["dma__buffer_points"], "value", true);
-        this->mask.m_dma__buffer_points = true;
-    }
-    if (json_data.contains("dma__buffer_count"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->dma__buffer_count,
-                                              json_data["dma__buffer_count"], "value", true);
-        this->mask.m_dma__buffer_count = true;
-    }
-    if (json_data.contains("queue__cbuf_queue_size"))
-    {
-        beamedge::__JsonStringParseINT<uint32_t>(&this->queue__cbuf_queue_size,
-                                              json_data["queue__cbuf_queue_size"], "value", true);
-        this->mask.m_queue__cbuf_queue_size = true;
+        if (!json_data.contains(field.name))
+            continue;
+        beamedge::__JsonStringParseINT<uint32_t>(field.value, json_data, field.name, true);
+        *field.mask = true;
     }
     this->UpdateDmaBufferParameters();
     return true;

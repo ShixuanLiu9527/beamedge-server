@@ -224,7 +224,7 @@ The startup script:
 1. Unloads any already-loaded `xdma` module;
 2. Loads `xdma.ko` with `interrupt_mode=3` (MSI-X);
 3. Sets the FFTW/RKNN shared library paths;
-4. Passes the paths of the 7 configuration files to `server` and starts it.
+4. Passes the configuration file paths (including the optional hybrid override path) to `server` and starts it.
 
 To stop the server, press `Ctrl+C` in the running terminal; the driver module can be unloaded with `rmmod xdma`.
 
@@ -237,7 +237,7 @@ To stop the server, press `Ctrl+C` in the running terminal; the driver module ca
 | `array_config.json` | Microphone array geometry, ADC channel assignment, ribbon mirror flag and SPL calibration |
 | `fir_config.json` | FIR filter parameters (power-of-two `length` configurable via `set_fir_config`) |
 | `rknn_config.json` | Inference frequency range, frame time and model path |
-| `hybrid_default_config.json` | Default parameters such as sampling rate, target direction and wave velocity |
+| `hybrid_override_config.json` (optional) | Optional board-specific overrides for hybrid beamformer defaults (defaults are built into the server) |
 | `logger_config.json` | Log output directories |
 
 ## 9. Host-side Network Tests

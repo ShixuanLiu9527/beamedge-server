@@ -137,7 +137,7 @@ The runtime configuration files are:
 | `array_config.json` | Microphone array geometry, ADC channel assignment, ribbon mirror flag and SPL calibration |
 | `fir_config.json` | FIR filter parameters (power-of-two `length` configurable via `set_fir_config`) |
 | `rknn_config.json` | Inference frequency range, frame time and model path |
-| `hybrid_default_config.json` | Sampling rate, target direction, wave velocity |
+| `hybrid_override_config.json` (optional) | Optional board-specific overrides for hybrid beamformer defaults (defaults are built into the server) |
 | `logger_config.json` | Log output directories |
 
 ## Network Protocol
