@@ -10,6 +10,7 @@
 #include "algo/bf/bf_array.h"
 #include "algo/bf/fir.h"
 #include "algo/bf/scan_taper.h"
+#include "algo/bf/scan_weighting.h"
 #include "fpga/fpga_data_conversion.h"
 #include "logger/check.h"
 #include "logger/log_manager.h"
@@ -1257,6 +1258,14 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             else
                 return Error(ControlError::INVALID_PARAMS, "invalid scan algorithm");
         }
+        bool has_weighting = params.contains("weighting");
+        beamedge::ScanWeighting weighting = beamedge::DEFAULT_SCAN_WEIGHTING;
+        if (has_weighting)
+        {
+            if (!params["weighting"].is_string() ||
+                !beamedge::ParseScanWeighting(params["weighting"].get<std::string>(), &weighting))
+                return Error(ControlError::INVALID_PARAMS, "invalid scan weighting (valid: Z, A, B)");
+        }
         ScanningConfig scan_config;
         {
             std::lock_guard<std::mutex> lock(this->mut_scan_config_); /* LOCK */
@@ -1264,6 +1273,8 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             scan_config.points_in_hemisphere = points;
             scan_config.alt_min = alt_min;
             scan_config.use_mvdr_dl = use_mvdr_dl;
+            if (has_weighting)
+                scan_config.weighting = weighting;
         }
         HybridBeamformerConfig config;
         {
@@ -1314,6 +1325,7 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             result.params["scan_algorithm"] = this->scan_config_.use_mvdr_dl ? "mvdr_dl" : "cbf";
             result.params["scan_taper"] = beamedge::ScanTaperTypeName(this->scan_config_.taper_type);
             result.params["scan_taper_sidelobe_level_db"] = std::to_string(this->scan_config_.taper_sidelobe_db);
+            result.params["scan_weighting"] = beamedge::ScanWeightingName(this->scan_config_.weighting);
         }
         result.params["scan_enabled"] = this->beamformer_.ScanSwitch() ? "1" : "0";
         result.params["inference_ready"] = this->beamformer_.InferenceReady() ? "1" : "0";

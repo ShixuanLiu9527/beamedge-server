@@ -40,6 +40,7 @@ beamedge::HybridBeamformer::HybridBeamformer()
         this->scan_use_mvdr_dl = true;
         this->scan_taper_type = DEFAULT_SCAN_TAPER_TYPE;
         this->scan_taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
+        this->scan_weighting = DEFAULT_SCAN_WEIGHTING;
         beamedge::FibonacciGrid(this->scan_points_in_hemisphere,
                              this->scan_alt_min,
                              &this->scan_alt,
@@ -275,6 +276,11 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
             this->scan_taper_sidelobe_db = config.taper_sidelobe_db;
             changed = true;
         }
+        if (config.weighting != this->scan_weighting)
+        {
+            this->scan_weighting = config.weighting;
+            changed = true;
+        }
     }
     if (changed)
     {
@@ -310,6 +316,10 @@ bool beamedge::HybridBeamformer::CheckScanningConfigValid(const ScanningConfig &
               config.taper_sidelobe_db >= MIN_SCAN_TAPER_SIDELOBE_DB &&
               config.taper_sidelobe_db <= MAX_SCAN_TAPER_SIDELOBE_DB;
     CHECK_AND_RETURN(retval, "invalid scan taper sidelobe level (valid: [10, 80] dB)");
+    retval &= (config.weighting == ScanWeighting::Z ||
+               config.weighting == ScanWeighting::A ||
+               config.weighting == ScanWeighting::B);
+    CHECK_AND_RETURN(retval, "invalid scan weighting (valid: Z, A, B)");
     return retval;
 }
 
@@ -669,6 +679,7 @@ void beamedge::HybridBeamformer::thread_scan()
     bool use_mvdr_dl = true;
     ScanTaperType taper_type = DEFAULT_SCAN_TAPER_TYPE;
     double taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
+    ScanWeighting weighting = DEFAULT_SCAN_WEIGHTING;
     int points_in_hemisphere = 0;
     size_t points_count = 0;
     uint16_t normalized_power = 0;
@@ -704,6 +715,7 @@ void beamedge::HybridBeamformer::thread_scan()
             use_mvdr_dl = this->scan_use_mvdr_dl;
             taper_type = this->scan_taper_type;
             taper_sidelobe_db = this->scan_taper_sidelobe_db;
+            weighting = this->scan_weighting;
             points_in_hemisphere = this->scan_points_in_hemisphere;
             alt_min = this->scan_alt_min;
             this->scan_options_initialized.store(true);
@@ -734,6 +746,7 @@ void beamedge::HybridBeamformer::thread_scan()
                                                               use_mvdr_dl,
                                                               taper_type,
                                                               taper_sidelobe_db,
+                                                              weighting,
                                                               regenerate,
                                                               true,
                                                               *cov_snapshot);

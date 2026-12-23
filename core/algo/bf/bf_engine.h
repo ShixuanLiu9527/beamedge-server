@@ -6,6 +6,7 @@
 #include "algo/bf/bf_array.h"
 #include "algo/bf/fir.h"
 #include "algo/bf/scan_taper.h"
+#include "algo/bf/scan_weighting.h"
 #include "misc/mt.h"
 
 namespace beamedge
@@ -307,6 +308,7 @@ namespace beamedge
          * @param use_mvdr_dl true: MVDR with diagonal loading; false: CBF.
          * @param taper_type CBF scan amplitude taper type (ignored by MVDR-DL).
          * @param taper_sidelobe_db Chebyshev taper target sidelobe attenuation, dB.
+         * @param weighting frequency weighting applied to each bin power (Z = unweighted).
          * @param need_regenerate true: regenerate scan weights, false: do not regenerate scan weights.
          * @param log true: output dB SPL, false: output linear power.
          * @param snapshot covariance snapshot captured by SnapshotScanCovariance().
@@ -323,6 +325,7 @@ namespace beamedge
                                   bool use_mvdr_dl,
                                   ScanTaperType taper_type,
                                   double taper_sidelobe_db,
+                                  ScanWeighting weighting,
                                   bool need_regenerate,
                                   bool log,
                                   const ScanCovarianceSnapshot &snapshot);

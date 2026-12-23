@@ -249,6 +249,7 @@
 | `scan_algorithm` | `"mvdr_dl"` 或 `"cbf"` |
 | `scan_taper` | CBF 扫描幅度加权类型: `"none"` 或 `"chebyshev"` |
 | `scan_taper_sidelobe_level_db` | Chebyshev 扫描加权目标旁瓣衰减 (dB) |
+| `scan_weighting` | 扫描 SPL 频率计权: `"Z"` (不记权), `"A"` 或 `"B"` |
 | `scan_enabled` | 扫描推送开启时为 `"1"`, 否则 `"0"` |
 | `inference_ready` | 推理可用时为 `"1"`, 否则 `"0"` |
 | `inference_tensor_length` | 输出 tensor 元素个数; 不可用时 `"0"` |
@@ -391,10 +392,11 @@
 | `points` | string | 是 | 扫描网格半计数, 整数, `[1, 10000]` |
 | `alt_min` | string | 是 | 最低仰角 (度), 范围 `[1.0, 90.0]` |
 | `algorithm` | string | 否 | `"mvdr_dl"` (默认) 或 `"cbf"` |
+| `weighting` | string | 否 | 扫描 SPL 频率计权: `"Z"` (不记权, 默认), `"A"` 或 `"B"`; 省略时保持当前值 |
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格和算法选项, 并开启 `SCAN_DATA` 推送. MVDR-DL 在求解失败时逐频点回退均匀 CBF. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项设置失败.
+使用当前 `wave_velocity` 更新扫描网格, 算法和频率计权选项, 并开启 `SCAN_DATA` 推送. 频率计权按带内 FFT 频点作用于 CBF 和 MVDR-DL 两种扫描功率; `"Z"` 表示不记权. MVDR-DL 在求解失败时逐频点回退均匀 CBF. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项设置失败.
 
 ##### `disable_scan`
 
@@ -584,7 +586,7 @@ spl_dB = min_power_mdb / 1000
        + (raw / 65535.0) * (max_power_mdb - min_power_mdb) / 1000
 ```
 
-- 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算; 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
+- 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算, 并使用 `enable_scan` 选择的频率计权 (`Z` 不记权, `A` 或 `B`); 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
 - 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
 - 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
