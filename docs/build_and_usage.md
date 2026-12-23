@@ -206,7 +206,7 @@ Test-NetConnection 192.168.50.10 -Port 8080
 Notes:
 
 - Use either `scripts/runtime/run_server.sh` or `beamedge-server.service`, not both, otherwise port 8080 will conflict;
-- If the board actually uses NetworkManager/networkd, `scripts/setup/net_config.sh` may not take effect; use the corresponding network configuration instead (see the networking notes in the README). DHCP can still use the standalone dnsmasq service from `scripts/setup/setup_dhcp.sh`;
+- If the board actually uses NetworkManager/networkd, `scripts/setup/net_config.sh` may not take effect; use the corresponding network configuration instead (see the networking notes in the README). DHCP can use the standalone dnsmasq service from `scripts/setup/setup_dhcp.sh`;
 - If startup fails, check `journalctl -u beamedge-dhcp -n 50` or `journalctl -u beamedge-server -n 50`;
 - If you change the board IP or address pool, prefer `scripts/setup/setup_all.sh --ip/--pool-start/--pool-end`; when running the scripts manually, modify the variables at the top of both `scripts/setup/net_config.sh` and `scripts/setup/setup_dhcp.sh`.
 
@@ -365,7 +365,7 @@ The same files are also uploaded as a GitHub Actions workflow artifact.
 The workflow never compiles the XDMA kernel module and does not need the
 target kernel tree. It packages the prebuilt module from
 `.github/prebuilt/xdma.ko` (kernel `4.19.232`, aarch64). The local root
-`build.sh` is still the only flow that compiles the module:
+`build.sh` is the only flow that compiles the module:
 
 ```bash
 sudo bash ./build.sh --xdma

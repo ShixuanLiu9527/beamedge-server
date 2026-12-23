@@ -24,7 +24,7 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **宽带波束形成**
   - 支持 `CBF`, `MVDR`, `DCRCB` 三种可插拔算法和 `no_bf` 直通模式, 由常驻的 `BeamFormingEngine` 统一管理; `no_bf` 跳过权重求解, 由 FIR 直接输出可选 ADC 通道的原始采样 (默认 `A1`/通道 0);
   - 引擎持有阵列, 信号历史, 协方差矩阵, 扫描状态和 FIR 滤波器组;
-  - 切换算法时保留协方差矩阵, 新算法从已收敛的估计开始, 无需重新累积快照;
+  - 切换算法时保留协方差矩阵, 切换后的算法从已收敛的估计开始, 无需重新累积快照;
   - 阵列几何从 JSON 加载, 并归一化为 ADC 通道顺序(`A1`-`A8`, `B1`-`B8`).
 - **FIR 滤波器组** - 根据波束形成权重生成期望频率响应, 经 FFTW3 转换为 FIR 系数并下发 FPGA.
 - **扫描模式** - 限速的协方差快照, CBF 功率图计算与归一化扫描帧发布.
@@ -160,7 +160,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 
 `create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置.
 
-`scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 也保留了分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
+`scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 包含分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
 
 ## 配置
 

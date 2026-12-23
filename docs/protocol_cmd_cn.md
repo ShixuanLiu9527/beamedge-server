@@ -14,7 +14,7 @@
 - TCP 流式协议. 默认控制端口 `8080`; 默认服务器升级端口 `8081`.
 - 每帧由固定 40 字节帧头和恰好 `payload_bytes` 字节 payload 组成.
 - 控制端口 (`8080`): 客户端发送 `CONTROL_REQUEST` 帧和可选的 `MODEL_DATA` 帧; 服务端发送 `CONTROL_RESPONSE` 帧并主动推送 `BF_DATA`, `SCAN_DATA` 和 `INFERENCE_DATA` 帧.
-- 同时只维护一个控制客户端; 新连接替换旧连接.
+- 同时只维护一个控制客户端; 后建立的连接替换活动连接.
 - 控制响应优先于排队的数据帧发送; 单一写者串行输出, 帧不会穿插.
 - 升级端口 (`8081`): 客户端通过 `UPDATE_*` 帧向服务端上传发布包. 它与控制连接分离, 使用相同的 40 字节帧头.
 - 所有多字节整数字段均为 little-endian; JSON payload 为 UTF-8.
@@ -140,7 +140,7 @@
 
 - 升级状态为 `idle`, `prepared`, `receiving`, `verifying`, `applying`, `success`, `failed`, `rolled_back` 之一.
 - 状态为 `prepared`, `receiving`, `verifying` 或 `applying` 时, 控制端口只接受 `ack`, `get_status`, `update_status`, `update_cancel` 和 `get_array_config`; 其他命令返回错误 `8`.
-- `ping` 在命令分发之前由网络线程直接处理, 升级进行中仍可用.
+- `ping` 在命令分发之前由网络线程直接处理, 升级进行中也可用.
 - 模型上传进行中时 `update_prepare` 返回错误 `5`; 服务器升级进行中时模型更新命令返回错误 `8`.
 - 除 `applying` 外, 升级活动状态允许 `update_cancel`; `applying` 阶段调用返回错误 `8`.
 
@@ -382,7 +382,7 @@
 | `taper` | 当前加权类型 |
 | `sidelobe_level_db` | 当前 Chebyshev 旁瓣衰减 (dB) |
 
-设置 CBF 扫描幅度加权. `chebyshev` 使用 Dolph-Chebyshev 窗, 按阵元到阵列中心的归一化距离映射并归一化使权重和为 1. 不会重启波束形成器; 扫描运行中时, 新加权在下一帧扫描更新生效. MVDR-DL 扫描模式保持自适应, 不使用固定幅度加权. 默认: `chebyshev`, `30` dB. 错误: `3` 加权类型或旁瓣衰减非法; `6` 扫描选项设置失败.
+设置 CBF 扫描幅度加权. `chebyshev` 使用 Dolph-Chebyshev 窗, 按阵元到阵列中心的归一化距离映射并归一化使权重和为 1. 不会重启波束形成器; 扫描运行中时, 该加权在下一帧扫描更新生效. MVDR-DL 扫描模式保持自适应, 不使用固定幅度加权. 默认: `chebyshev`, `30` dB. 错误: `3` 加权类型或旁瓣衰减非法; `6` 扫描选项设置失败.
 
 ##### `enable_scan`
 
@@ -427,7 +427,7 @@
 
 | 字段 | 值 | 说明 |
 | :--- | :--- | :--- |
-| `effective` | `"next_start"` | 新几何在下次服务器启动时生效 |
+| `effective` | `"next_start"` | 阵列几何在下次服务器启动时生效 |
 
 服务端先写临时文件, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 然后原子重命名为 `configs/array_config.json`. 不会重启正在运行的波束形成器. 错误: `3` `array_config` 对象或几何非法; `4` 配置路径缺失; `6` 文件写入/替换失败; `8` 服务器升级进行中.
 
@@ -435,7 +435,7 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `length` | string 或 integer | 是* | 新的 FIR 滤波器长度; 必须为 2 的幂 |
+| `length` | string 或 integer | 是* | 目标 FIR 滤波器长度; 必须为 2 的幂 |
 | `fir_config` | object | 否 | 包含 `length` 的替代包装对象; 存在时使用 `fir_config.length` |
 
 \* `length` 需要提供在顶层或 `fir_config` 内部.
@@ -466,7 +466,7 @@
 | `current_version` | string | 当前已安装服务器版本 |
 | `max_chunk_bytes` | string | 建议分块大小 (`"1048576"`, 1 MiB) |
 
-停止波束形成器和所有信号处理, 复位硬件, 清理之前的暂存文件, 并将升级状态设为 `prepared`. 之后需通过升级端口上传. 启用 `force` 时, 升级包校验只跳过已安装配置与包内 `configs/hardware/fpga_config.json` 的一致性检查; SHA-256, 压缩包安全, 版本信息, 架构和内核 vermagic 校验仍然执行, 并在应用阶段安装包内硬件配置. 错误: `3` force 参数非法; `4` 升级管理器不可用; `5` 模型上传进行中; `6` 波束形成器停止或状态写入失败; `7` token 错误; `8` 另一个服务器升级正在进行.
+停止波束形成器和所有信号处理, 复位硬件, 清理暂存文件, 并将升级状态设为 `prepared`. 之后需通过升级端口上传. 启用 `force` 时, 升级包校验只跳过已安装配置与包内 `configs/hardware/fpga_config.json` 的一致性检查; SHA-256, 压缩包安全, 版本信息, 架构和内核 vermagic 校验执行, 并在应用阶段安装包内硬件配置. 错误: `3` force 参数非法; `4` 升级管理器不可用; `5` 模型上传进行中; `6` 波束形成器停止或状态写入失败; `7` token 错误; `8` 另一个服务器升级正在进行.
 
 ##### `update_cancel`
 
@@ -495,7 +495,7 @@
 | `to_version` | 本次升级记录的目标版本; 检测前可能为空 |
 | `message` | 最近一次状态或错误信息 |
 | `updated_at` | 最近状态变化的 UTC 时间 (`YYYY-MM-DDTHH:MM:SSZ`) |
-| `current_version` | 当前运行的服务器版本 |
+| `current_version` | 运行中的服务器版本 |
 
 服务器升级进行中仍允许调用. 状态持久化在 `beamedge/update_state.json`. 错误: 正常情况下无.
 
@@ -528,7 +528,7 @@
 | `model_path` | string | 配置的目标模型路径 |
 | `restart_required` | string | `"1"` |
 
-校验接收字节数等于 `size` 且 SHA-256 一致; 成功后原子重命名临时文件到模型路径. 任意失败都会删除临时文件. 新模型在服务器重启后生效. 错误: `3` 大小或 SHA-256 不匹配; `4` 没有活动的模型上传; `6` 重命名失败; `7` token 错误; `8` 服务器升级进行中.
+校验接收字节数等于 `size` 且 SHA-256 一致; 成功后原子重命名临时文件到模型路径. 任意失败都会删除临时文件. 上传的模型在服务器重启后生效. 错误: `3` 大小或 SHA-256 不匹配; `4` 没有活动的模型上传; `6` 重命名失败; `7` token 错误; `8` 服务器升级进行中.
 
 ##### `model_update_abort`
 
@@ -577,7 +577,7 @@ payload 布局: 32 字节数据头, 后接 `data_points` 个 little-endian 无�
 
 - `payload_bytes` 必须等于 `32 + data_points * 2`.
 - 客户端使用 `points_half` 和 `alt_min_mdeg` 生成同一套斐波那契扫描网格, 并用 `data_points` 校验实际点数.
-- 使用 `min_power_mdb` / `max_power_mdb` 还原 dB SPL (字段名保持不变以兼容原有报文):
+- 使用 `min_power_mdb` / `max_power_mdb` 还原 dB SPL:
 
 ```text
 spl_dB = min_power_mdb / 1000
@@ -610,7 +610,7 @@ payload 布局: 32 字节数据头, 后接 `tensor_length` 个 little-endian 有
 ## 8. 发送与背压
 
 - 单控制连接, 单一写者; 控制响应优先于排队数据帧, 每次完整写完一帧.
-- 新控制客户端连接替换旧会话; 旧会话被关闭.
+- 后建立的控制客户端连接替换活动会话, 并关闭该会话.
 - 数据队列: `data-queue-frames` (默认 `64` 帧). 满时丢弃最旧帧; 客户端通过 `sequence` 缺口检测.
 - 控制响应队列: `control-queue-frames` (默认 `16` 帧). 满时关闭连接.
 - 控制 worker 队列: 默认 64 条命令. 满时立即返回错误 `5` (`control queue full`).
@@ -686,7 +686,7 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 2. 从 `resume_offset` 开始发送一个或多个 `UPDATE_CHUNK` 帧.
    - 帧 `sequence` 必须等于服务端已保存的总字节数.
    - payload 不能为空, 不能超过声明的包剩余大小, 也不能超过帧 payload 上限.
-   - 每个有效分块, 服务端回复同 `request_id` 的 `UPDATE_ACK`, `ok:true`, `received` 为新的累计接收字节数.
+   - 每个有效分块, 服务端回复同 `request_id` 的 `UPDATE_ACK`, `ok:true`, `received` 为累计接收字节数.
    - 出错时服务端回复 `UPDATE_ACK`, `ok:false`, `error:"chunk_failed"`, `info` 为详情, 然后关闭连接. `info` 可能为 `unexpected chunk offset`, `chunk exceeds package size`, `empty chunk`, `no active upload` 等.
 3. 连接中断后的续传:
    - 重新连接升级端口并发送相同的 `UPDATE_HELLO` (`token`, `size`, `sha256`).
@@ -720,15 +720,15 @@ bash ./scripts/update/apply_update.sh --verify \
 - 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
 - `beamedge/version.json` 是合法 JSON, 包含可解析的 `version`, `arch` 为 `aarch64`, 以及 `kernel_vermagic`.
 - 已安装版本信息存在时, `kernel_vermagic` 与已安装值一致 (优先取已安装 `version.json`, 缺失时从已安装 `xdma.ko` 提取).
-- 只比较 `configs/hardware/fpga_config.json`: 板端文件和包内文件都按 JSON 解析后比较键值语义, 忽略空白, 换行, 缩进格式和对象 key 顺序. 这是唯一与硬件绑定的配置; 其他配置文件不校验, 也不会被替换, 但 `configs/array_config.json` 会在应用阶段部分更新: 替换包内 `beam_forming_array.format` 和 `beam_forming_array.info` 部分, 保留板端 `beam_forming_array.array` 阵列几何参数. 包内 array 配置必须包含合法的 `beam_forming_array.format`, `info` 和 `array`; 板端已存在 array 配置时必须包含 `beam_forming_array.array`. `fpga_config.json` 缺失, 非法或不一致会同时拒绝升级和降级; 如果 `update_prepare` 带 `force`, 则跳过该一致性比较, 包内配置仍会校验为合法 JSON 并在应用阶段安装.
+- 只比较 `configs/hardware/fpga_config.json`: 板端文件和包内文件都按 JSON 解析后比较键值语义, 忽略空白, 换行, 缩进格式和对象 key 顺序. 这是唯一与硬件绑定的配置; 其他配置文件不校验, 也不会被替换, 但 `configs/array_config.json` 会在应用阶段部分更新: 替换包内 `beam_forming_array.format` 和 `beam_forming_array.info` 部分, 保留板端 `beam_forming_array.array` 阵列几何参数. 包内 array 配置必须包含合法的 `beam_forming_array.format`, `info` 和 `array`; 板端已存在 array 配置时必须包含 `beam_forming_array.array`. `fpga_config.json` 缺失, 非法或不一致会同时拒绝升级和降级; 如果 `update_prepare` 带 `force`, 则跳过该一致性比较, 包内配置会校验为合法 JSON 并在应用阶段安装.
 
 校验通过后服务端后台启动独立升级脚本 (`beamedge/scripts/update/apply_update.sh --apply`), 返回 `UPDATE_RESULT {"ok":true,"state":"applying",...}`, 并关闭升级连接. 服务器由 systemd 管理时, 升级脚本作为独立临时 systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止; 手动启动时使用 `setsid` 或 `nohup`. 升级脚本:
 
 - 再次校验升级包并持有 `.update/lock`.
 - 如果 `beamedge-server.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 或匹配的 `server --server-config` 进程启停, 并通过 `scripts/runtime/run_server.sh` 重启.
 - 备份当前 `beamedge/server`, `beamedge/version.json`, `configs/array_config.json`, updater 文件 `scripts/update/apply_update.sh` 和 `scripts/update/beamedge-update-tool`, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` 和 `rknpu2/` (force 模式还包括 `configs/hardware/fpga_config.json`) 到带时间戳的 `.update/backup-<timestamp>-<from_version>.bak/` 目录; systemd 模式下如果服务单元模板渲染结果与 `/etc/systemd/system/beamedge-server.service` 不同, 同时备份当前服务单元到该目录. 停止服务器, 原子替换文件和目录 (包括合并后的 `configs/array_config.json`: 包内 `format`/`info` 加板端 `array` 几何); 服务单元需要刷新时原子替换服务单元并执行 `systemctl daemon-reload` (内容相同则跳过, 不执行 `systemctl enable/disable`, 不修改 drop-in), 然后启动服务器并最多等待 20 秒进行健康检查 (服务/PID 存活且控制端口可建立 TCP 连接). 升级成功后在 `.update/` 下只保留最近的两个 `.bak` 备份目录.
-- force 模式下如果未枚举到 Xilinx PCIe 设备, 启动服务器前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 仍无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统, 重启后由 systemd 启动新服务器.
-- 普通模式下替换或健康检查失败时恢复备份文件和服务单元 (重新 `daemon-reload`) 并重启旧版本.
+- force 模式下如果未枚举到 Xilinx PCIe 设备, 启动服务器前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统, 重启后由 systemd 启动更新后的服务器.
+- 普通模式下替换或健康检查失败时恢复备份文件和服务单元 (重新 `daemon-reload`) 并重启备份版本.
 - 将最终状态写入 `beamedge/update_state.json`.
 
 完整升级/降级流程与回滚细节见 [更新流程](update_flow_cn.md).
@@ -744,9 +744,9 @@ bash ./scripts/update/apply_update.sh --verify \
 | `receiving` | 正在接收或续传升级包分块 |
 | `verifying` | 正在执行 SHA-256, 压缩包, 版本和硬件配置校验 |
 | `applying` | 升级脚本已启动, 正在停止/替换/重启服务器 |
-| `success` | 新服务器启动并通过健康检查 |
+| `success` | 更新后的服务器启动并通过健康检查 |
 | `failed` | 准备, 上传或校验失败 |
-| `rolled_back` | 新服务器健康检查失败或替换失败, 已恢复旧版本 |
+| `rolled_back` | 更新后的服务器健康检查失败或替换失败, 已恢复备份版本 |
 
 状态文件记录 `state`, `from_version`, `to_version`, `message` 和 `updated_at`, 并跨服务器重启保留.
 
@@ -813,7 +813,7 @@ bash ./scripts/update/apply_update.sh --verify \
 | payload | 原始模型文件字节 |
 | `request_id` / `sequence` | 模型数据不使用; 填 `0` |
 
-新模型在服务器重启后生效 (`restart_required` 为 `"1"`).
+上传的模型在服务器重启后生效 (`restart_required` 为 `"1"`).
 
 ## 13. 阵列与 FIR 配置命令
 
@@ -823,7 +823,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - `get_array_config` 在 `params.array_config` 中返回当前保存的文件内容 (schema 与 `configs/array_config.json` 相同). 服务器升级进行中仍允许调用.
 - `set_array_config` 接收 `params.array_config` 完整 JSON 对象, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 并原子写入 `configs/array_config.json`. 不会重启正在运行的波束形成器; 结果包含 `"effective":"next_start"`. `beam_forming_array` schema 见 `configs/array_config.json`.
-- `beam_forming_array.info` 接受字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询. 为兼容 v1.2.2 之前的配置, 缺失字段回退为默认值 `"0.0"` 和 `"1.0"`; 字段存在时必须为有限数值且增益为正.
+- `beam_forming_array.info` 接受字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询. 缺失字段回退为默认值 `"0.0"` 和 `"1.0"`; 字段存在时必须为有限数值且增益为正.
 - `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
 
 ### 13.2 FIR 配置

@@ -14,7 +14,7 @@
 - TCP stream protocol. The default control port is `8080`; the default server update port is `8081`.
 - Every frame consists of a fixed 40-byte header followed by exactly `payload_bytes` bytes of payload.
 - Control port (`8080`): the client sends `CONTROL_REQUEST` frames and optional `MODEL_DATA` frames; the server sends `CONTROL_RESPONSE` frames and pushes `BF_DATA`, `SCAN_DATA` and `INFERENCE_DATA` frames.
-- Only one control client is maintained at a time; a new connection replaces the old one.
+- Only one control client is maintained at a time; an incoming connection replaces the active one.
 - Control responses have transmission priority over queued data frames. A single writer serializes all output, so frames never interleave.
 - Update port (`8081`): the client uploads a release package to the server using `UPDATE_*` frames. It is separate from the control connection and uses the same 40-byte frame header.
 - All multi-byte integer fields are little-endian. The JSON payload is UTF-8.
@@ -157,7 +157,7 @@ Active server update:
 | `change_scan_taper` | `{"taper":"chebyshev","sidelobe_level_db":"30"}` | select CBF scan amplitude taper: `none`, `chebyshev` |
 | `redirect` | `{"alt":"44.32","az":"-121.34"}` | change pointing direction |
 | `validate_config` | partial algorithm parameters | validate candidate algorithm parameters without applying |
-| `change_algorithm_parameters` | partial algorithm parameters | validate, apply and restart with new parameters |
+| `change_algorithm_parameters` | partial algorithm parameters | validate, apply and restart with the requested parameters |
 | `read_algorithm_parameters` | `{}` | read current algorithm parameters |
 | `enable_scan` | `{"points":"70","alt_min":"15.0","algorithm":"mvdr_dl"}` | configure and enable scan frame push |
 | `disable_scan` | `{}` | disable scan frame push |
@@ -382,7 +382,7 @@ Response `params`:
 | `taper` | current taper type |
 | `sidelobe_level_db` | current Chebyshev sidelobe attenuation in dB |
 
-Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window mapped by normalized element distance from the array center and normalized to sum to 1. The beamformer is not restarted; when scan is enabled, the new taper is used on the next scan update. MVDR-DL scan mode remains adaptive and does not use the fixed amplitude taper. Default: `chebyshev`, `30` dB. Errors: `3` invalid taper or sidelobe level; `6` scan options failed.
+Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window mapped by normalized element distance from the array center and normalized to sum to 1. The beamformer is not restarted; when scan is enabled, the taper applies to subsequent scan updates. MVDR-DL scan mode remains adaptive and does not use the fixed amplitude taper. Default: `chebyshev`, `30` dB. Errors: `3` invalid taper or sidelobe level; `6` scan options failed.
 
 ##### `enable_scan`
 
@@ -427,7 +427,7 @@ Response `params`:
 
 | Field | Value | Description |
 | :--- | :--- | :--- |
-| `effective` | `"next_start"` | new geometry takes effect on the next server start |
+| `effective` | `"next_start"` | the geometry takes effect on the next server start |
 
 The server writes a temporary file, validates the geometry with the same `BeamFormingArray` rules used at startup, then atomically renames it to `configs/array_config.json`. The running beamformer is not restarted. Errors: `3` missing/invalid array object or geometry; `4` config path missing; `6` file write/replace failure; `8` server update active.
 
@@ -435,7 +435,7 @@ The server writes a temporary file, validates the geometry with the same `BeamFo
 
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `length` | string or integer | yes* | new FIR filter length; must be a power of two |
+| `length` | string or integer | yes* | requested FIR filter length; must be a power of two |
 | `fir_config` | object | no | alternative wrapper containing `length`; when present, `fir_config.length` is used |
 
 \* `length` is required either at the top level or inside `fir_config`.
@@ -466,7 +466,7 @@ Response `params`:
 | `current_version` | string | installed server version |
 | `max_chunk_bytes` | string | suggested chunk size (`"1048576"`, 1 MiB) |
 
-Stops the beamformer and all signal processing, resets hardware, clears previous staging files and sets the update state to `prepared`. The update port must then be used for upload. With `force` enabled, package verification skips only the installed-vs-package `configs/hardware/fpga_config.json` equality check; SHA-256, archive safety, version metadata, architecture and kernel vermagic checks still apply, and the package hardware config is installed during apply. Errors: `3` invalid force value; `4` update manager unavailable; `5` model upload in progress; `6` beamformer stop or state write failed; `7` invalid token; `8` another server update is active.
+Stops the beamformer and all signal processing, resets hardware, clears staging files and sets the update state to `prepared`. The update port must then be used for upload. With `force` enabled, package verification skips only the installed-vs-package `configs/hardware/fpga_config.json` equality check; SHA-256, archive safety, version metadata, architecture and kernel vermagic checks apply, and the package hardware config is installed during apply. Errors: `3` invalid force value; `4` update manager unavailable; `5` model upload in progress; `6` beamformer stop or state write failed; `7` invalid token; `8` another server update is active.
 
 ##### `update_cancel`
 
@@ -495,7 +495,7 @@ Response `params`:
 | `to_version` | target version recorded for the update; may be empty before detection |
 | `message` | last status or error message |
 | `updated_at` | UTC timestamp of the last state change (`YYYY-MM-DDTHH:MM:SSZ`) |
-| `current_version` | currently running server version |
+| `current_version` | running server version |
 
 Allowed while a server update is active. State is persisted in `beamedge/update_state.json`. Errors: none normally.
 
@@ -528,7 +528,7 @@ Response `params`:
 | `model_path` | string | configured target model path |
 | `restart_required` | string | `"1"` |
 
-Verifies that the received byte count equals `size` and the SHA-256 matches; on success atomically renames the temp file to the model path. On any failure the temp file is removed. The new model takes effect after the server restarts. Errors: `3` size or SHA-256 mismatch; `4` no active model upload; `6` rename failed; `7` invalid token; `8` server update active.
+Verifies that the received byte count equals `size` and the SHA-256 matches; on success atomically renames the temp file to the model path. On any failure the temp file is removed. The uploaded model takes effect after the server restarts. Errors: `3` size or SHA-256 mismatch; `4` no active model upload; `6` rename failed; `7` invalid token; `8` server update active.
 
 ##### `model_update_abort`
 
@@ -577,7 +577,7 @@ Payload layout: 32-byte data header followed by `data_points` little-endian unsi
 
 - `payload_bytes` must equal `32 + data_points * 2`.
 - Regenerate the same Fibonacci scan grid from `points_half` and `alt_min_mdeg`, then match the actual count with `data_points`.
-- Restore dB SPL values from the normalized samples (the field names are kept for wire compatibility):
+- Restore dB SPL values from the normalized samples:
 
 ```text
 spl_dB = min_power_mdb / 1000
@@ -610,7 +610,7 @@ Payload layout: 32-byte data header followed by `tensor_length` little-endian si
 ## 8. Sending and Backpressure
 
 - Single control connection with a single writer; control responses take priority over queued data frames, and complete frames are written one at a time.
-- A new control client connection replaces the previous session; the old session is closed.
+- An incoming control client connection replaces the active session and closes it.
 - Data queue: `data-queue-frames` (default `64` frames). When full, the oldest frame is dropped; clients detect gaps through `sequence`.
 - Control response queue: `control-queue-frames` (default `16` frames). When full, the connection is closed.
 - Control worker queue: 64 commands by default. When full, the request is rejected immediately with error `5` (`control queue full`).
@@ -686,7 +686,7 @@ Numeric fields inside update JSON messages are decimal strings. Unlike control r
 2. Send one or more `UPDATE_CHUNK` frames starting at `resume_offset`.
    - Frame `sequence` must equal the total number of bytes already stored by the server.
    - The payload must be non-empty, must not exceed the remaining announced package size, and must not exceed the maximum frame payload.
-   - On each accepted chunk the server replies `UPDATE_ACK` with the same `request_id`, `ok:true` and `received` set to the new total received byte count.
+   - On each accepted chunk the server replies `UPDATE_ACK` with the same `request_id`, `ok:true` and `received` set to the cumulative received byte count.
    - On error the server replies `UPDATE_ACK` with `ok:false`, `error:"chunk_failed"`, `info` detail and closes the connection. Possible `info` values include `unexpected chunk offset`, `chunk exceeds package size`, `empty chunk` and `no active upload`.
 3. Resume after a dropped connection:
    - Reconnect to the update port and send the same `UPDATE_HELLO` (`token`, `size`, `sha256`).
@@ -720,15 +720,15 @@ Verification checks:
 - Every archive entry is under `beamedge/`, contains no `..` path escape, and includes `beamedge/server`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and `beamedge/rknpu2/`.
 - `beamedge/version.json` is valid JSON with a parseable `version`, `arch` equal to `aarch64`, and `kernel_vermagic`.
 - `kernel_vermagic` matches the installed value when known (installed `version.json`, or extracted from installed `xdma.ko`).
-- Only `configs/hardware/fpga_config.json` is compared with the installed file. Both files are parsed as JSON and compared by key/value semantics; whitespace, newlines, indentation, formatting and object key order are ignored. The file is the only hardware-linked config; all other config files are not checked and are not replaced, except that `configs/array_config.json` is partially updated during apply: the package `beam_forming_array.format` and `beam_forming_array.info` sections are replaced while the installed `beam_forming_array.array` geometry is preserved. The package array config must contain valid `beam_forming_array.format`, `info` and `array` sections, and an installed array config (when present) must contain `beam_forming_array.array`. A missing, invalid or different `fpga_config.json` rejects both upgrades and downgrades unless `update_prepare` was called with `force`; in force mode the package config is still validated as JSON and is installed during apply.
+- Only `configs/hardware/fpga_config.json` is compared with the installed file. Both files are parsed as JSON and compared by key/value semantics; whitespace, newlines, indentation, formatting and object key order are ignored. The file is the only hardware-linked config; all other config files are not checked and are not replaced, except that `configs/array_config.json` is partially updated during apply: the package `beam_forming_array.format` and `beam_forming_array.info` sections are replaced while the installed `beam_forming_array.array` geometry is preserved. The package array config must contain valid `beam_forming_array.format`, `info` and `array` sections, and an installed array config (when present) must contain `beam_forming_array.array`. A missing, invalid or different `fpga_config.json` rejects both upgrades and downgrades unless `update_prepare` was called with `force`; in force mode the package config is validated as JSON and is installed during apply.
 
 On success the server launches the independent updater (`beamedge/scripts/update/apply_update.sh --apply`) detached, returns `UPDATE_RESULT {"ok":true,"state":"applying",...}`, and closes the update connection. When the server runs under systemd, the updater is started as a separate transient systemd unit so it survives stopping `beamedge-server.service`; manual starts use `setsid` or `nohup`. The updater:
 
 - Re-verifies the package and holds `.update/lock`.
 - Uses systemd mode when `beamedge-server.service` is active; otherwise uses manual mode with `/run/beamedge.pid` or a matching `server --server-config` process and restarts via `scripts/runtime/run_server.sh`.
 - Backs up the current `beamedge/server`, `beamedge/version.json`, `configs/array_config.json`, the updater files `scripts/update/apply_update.sh` and `scripts/update/beamedge-update-tool`, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` and `rknpu2/` (and `configs/hardware/fpga_config.json` in force mode) into a timestamped `.update/backup-<timestamp>-<from_version>.bak/` directory; in systemd mode, if the rendered service unit template differs from `/etc/systemd/system/beamedge-server.service`, also backs up the installed unit there. Stops the server, atomically replaces the files and directories (including the merged `configs/array_config.json` with package `format`/`info` and installed `array` geometry); if the service unit needs refreshing, atomically replaces it and runs `systemctl daemon-reload` (identical units are skipped, `systemctl enable/disable` is not run and drop-ins are not modified); then starts the server and waits up to 20 seconds for a health check (service/PID alive and control port accepting TCP connections). After a successful update only the two most recent `.bak` backup directories under `.update/` are kept.
-- In force mode, if the Xilinx PCIe device is not enumerated, attempts `/sys/bus/pci/rescan` before starting the server. If PCIe cannot be enumerated or the health check fails, records the forced update as applied and reboots when `beamedge-server.service` is enabled; the new server starts after reboot.
-- Rolls back to the backed-up files and service unit (reloading systemd) and restarts the old version if replacement or health check fails in normal mode.
+- In force mode, if the Xilinx PCIe device is not enumerated, attempts `/sys/bus/pci/rescan` before starting the server. If PCIe cannot be enumerated or the health check fails, records the forced update as applied and reboots when `beamedge-server.service` is enabled; the updated server starts after reboot.
+- Rolls back to the backed-up files and service unit (reloading systemd) and restarts the backed-up version if replacement or health check fails in normal mode.
 - Writes the final state to `beamedge/update_state.json`.
 
 Full upgrade/downgrade flow and rollback details: [Update Flow](update_flow.md).
@@ -744,9 +744,9 @@ Full upgrade/downgrade flow and rollback details: [Update Flow](update_flow.md).
 | `receiving` | receiving or resuming package chunks |
 | `verifying` | running SHA-256, archive, version and hardware-config checks |
 | `applying` | updater launched; stopping/replacing/restarting server |
-| `success` | new server started and passed the health check |
+| `success` | updated server started and passed the health check |
 | `failed` | preparation, upload or verification failed |
-| `rolled_back` | new server failed health check or replacement; old version restored |
+| `rolled_back` | updated server failed health check or replacement; backed-up version restored |
 
 The state file records `state`, `from_version`, `to_version`, `message` and `updated_at`; it persists across server restarts.
 
@@ -788,7 +788,7 @@ Model updates use control commands and binary `MODEL_DATA` frames on the control
 1. Send `model_update_begin` with `{"token":"...","size":"<bytes>","sha256":"<64 hex>"}`.
    - `size` must be `1..268435456` bytes (256 MiB).
    - `sha256` is 64 hexadecimal characters (case-insensitive).
-   - The server opens `<model_path>.tmp` next to the model path configured by `rknn-model.path` in `configs/rknn_config.json`, truncating any existing temp file.
+   - The server opens `<model_path>.tmp` next to the model path configured by `rknn-model.path` in `configs/rknn_config.json`, truncating the temp file if present.
    - Response `params`: `{"restart_required":"1"}`.
 2. Send one or more `MODEL_DATA` frames (`0x0006`) with raw file chunks as payload.
    - Use the same connection.
@@ -811,7 +811,7 @@ Model updates use control commands and binary `MODEL_DATA` frames on the control
 | Payload | raw model file bytes |
 | `request_id` / `sequence` | not used for model data; send `0` |
 
-The new model takes effect after the server restarts (`restart_required` is `"1"`).
+The uploaded model takes effect after the server restarts (`restart_required` is `"1"`).
 
 ## 13. Array and FIR Configuration Commands
 
@@ -821,7 +821,7 @@ The new model takes effect after the server restarts (`restart_required` is `"1"
 
 - `get_array_config` returns the current saved file content in `params.array_config` (same JSON schema as `configs/array_config.json`). It is allowed while a server update is active.
 - `set_array_config` accepts `params.array_config` with the full JSON object, validates the array geometry with the same `BeamFormingArray` rules used at startup, and atomically writes `configs/array_config.json`. The running beamformer is not restarted; the result contains `"effective":"next_start"`. See `configs/array_config.json` for the `beam_forming_array` schema.
-- `beam_forming_array.info` accepts string fields `sensitivity-at-1kHz-dB` (signed dB re 1 V/Pa RMS at 1 kHz) and `op-amp-gain` (linear V/V, must be positive); they calibrate the dB SPL scan output (see [ADC Voltage to SPL](adc_voltage_to_spl.md)) and are reported by `read_algorithm_parameters`. Missing fields fall back to `"0.0"` and `"1.0"` for compatibility with configs written before v1.2.2; present values must be finite and the gain positive.
+- `beam_forming_array.info` accepts string fields `sensitivity-at-1kHz-dB` (signed dB re 1 V/Pa RMS at 1 kHz) and `op-amp-gain` (linear V/V, must be positive); they calibrate the dB SPL scan output (see [ADC Voltage to SPL](adc_voltage_to_spl.md)) and are reported by `read_algorithm_parameters`. Missing fields fall back to `"0.0"` and `"1.0"`; present values must be finite and the gain positive.
 - `beam_forming_array.info.mirror` accepts `"true"` or `"false"` (default `"false"`). When `"true"`, the 16 ADC channels are mirrored (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`) to compensate for a flipped ribbon cable. Array element positions, steering vectors, predelay and FIR coefficients use the mirrored mapping without changing each element's `adc-channel` entry in the config file; `no_bf` raw channel selection remains in hardware ADC channel order.
 
 ### 13.2 FIR Configuration

@@ -100,9 +100,9 @@ fpga_tool load sg-bram w_data.bin --offset 0x04 --size 1024
 | `-c`, `--config <file>` | FPGA 配置文件 (默认 `./configs/hardware/fpga_config.json`) |
 | `-h`, `--help` | 显示帮助 |
 
-## 兼容旧参数
+## 短参数形式
 
-旧的 `-p/-m/-f/-v/-s/-i/-o` 参数仍然支持，且位置可以任意调整:
+`-p/-m/-f/-v/-s/-i/-o` 短参数形式支持任意位置的参数:
 
 ```text
 -p, --op      r / w / l  (也接受 read / write / list)
