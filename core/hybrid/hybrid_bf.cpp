@@ -249,6 +249,7 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
     PARAM_CHECK(this->CheckScanningConfigValid(config, nullptr), "hybrid", "Invalid scan options.");
     PARAM_CHECK(std::isfinite(wave_velocity) && wave_velocity > 0.0, "hybrid", "Invalid wave velocity.");
     bool changed = false;
+    bool weights_changed = false;
     {
         std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
         if (config.points_in_hemisphere != this->scan_points_in_hemisphere ||
@@ -263,11 +264,13 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
                                  &this->scan_az);
             this->scan_wave_velocity = wave_velocity;
             changed = true;
+            weights_changed = true;
         }
         if (config.use_mvdr_dl != this->scan_use_mvdr_dl)
         {
             this->scan_use_mvdr_dl = config.use_mvdr_dl;
             changed = true;
+            weights_changed = true;
         }
         if (config.taper_type != this->scan_taper_type ||
             config.taper_sidelobe_db != this->scan_taper_sidelobe_db)
@@ -275,9 +278,12 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
             this->scan_taper_type = config.taper_type;
             this->scan_taper_sidelobe_db = config.taper_sidelobe_db;
             changed = true;
+            weights_changed = true;
         }
         if (config.weighting != this->scan_weighting)
         {
+            /* Frequency weighting multiplies per-bin powers at read time, so the
+             * cached CBF scan weights/plan stay valid. */
             this->scan_weighting = config.weighting;
             changed = true;
         }
@@ -285,7 +291,8 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
     if (changed)
     {
         this->scan_options_generation.fetch_add(1);
-        this->scan_options_changed.store(true);
+        if (weights_changed)
+            this->scan_options_changed.store(true);
         this->scan_cv.notify_all();
     }
     return true;
@@ -1098,9 +1105,11 @@ void beamedge::HybridBeamformer::thread_algorithm()
             /* Step 1: Push data to Beam forming algorithm (channel buffers are moved in) */
             this->bf->InputSignal(std::move(signal));
             /* Step 2: Update covariance matrix */
-            this->bf->UpdateCovarianceMatrix();
+            const bool scan_active = this->scan_enable.load() &&
+                                     (!this->consumer_gate_ || this->consumer_gate_());
+            this->bf->UpdateCovarianceMatrix(scan_active);
             /* - Publish a covariance snapshot for the scan thread. - */
-            if (this->scan_enable.load() && (!this->consumer_gate_ || this->consumer_gate_()))
+            if (scan_active)
             {
                 /* - Publish a covariance snapshot [SCAN_MAX_RATE_HZ] times per sec - */
                 if (scan_snapshot_limiter.Allow())

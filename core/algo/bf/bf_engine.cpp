@@ -194,7 +194,7 @@ void beamedge::BeamFormingEngine::SetTargetDirection(double alt, double az, doub
         this->array.GetSteeringVectorMatrix(&this->steering_vectors); /* Get steering vectors */
 }
 
-void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
+void beamedge::BeamFormingEngine::UpdateCovarianceMatrix(bool cbf_scan_active)
 {
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
     RUNTIME_CHECK(!this->is_signal_empty, "bf", "Signal is empty.");
@@ -280,6 +280,51 @@ void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
     /* - All mean matrices are ready after phase 1 (barrier), so the chunks are independent again. - */
     int cov_chunks = beamedge::Clamp(EffectiveWorkerCount(this->thread_pool), 1, cov_count);
     int cov_chunk_size = (cov_count + cov_chunks - 1) / cov_chunks;
+    /* - When a CBF scan plan is active, maintain its per-bin powers W(f).H * R(f) * W(f)
+     *   incrementally in the same Phase 2 worker chunks:
+     *   p_new(f) = (1 - a) * p_old(f) + a * smooth_f(|W(f).H * X(k)|^2).
+     *   The plan and accumulator are shared with the scan thread through mut_cbf_scan. */
+    std::unique_lock<std::mutex> cbf_lock(this->mut_cbf_scan, std::defer_lock);
+    const CbfScanPlan *cbf_plan = nullptr;
+    bool cbf_reinit = false;
+    if (cbf_scan_active)
+    {
+        cbf_lock.lock();
+        if (this->cbf_scan_plan != nullptr &&
+            this->cbf_scan_plan->frequency_count > 0 &&
+            this->cbf_scan_plan->direction_count > 0 &&
+            static_cast<int>(this->cbf_scan_plan->weights.size()) == this->cbf_scan_plan->frequency_count &&
+            this->cbf_scan_bin_power.rows() == this->cbf_scan_plan->frequency_count &&
+            this->cbf_scan_bin_power.cols() == this->cbf_scan_plan->direction_count &&
+            this->cbf_scan_plan->first_bin >= cov_lo &&
+            this->cbf_scan_plan->first_bin + this->cbf_scan_plan->frequency_count - 1 <= cov_hi &&
+            static_cast<int>(this->cbf_scan_plan->weights[0].rows()) == M &&
+            static_cast<int>(this->cbf_scan_plan->weights[0].cols()) == this->cbf_scan_plan->direction_count)
+        {
+            cbf_plan = this->cbf_scan_plan.get();
+            cbf_reinit = !this->cbf_scan_power_valid ||
+                         this->cbf_scan_power_epoch != this->covariance_update_epoch ||
+                         this->first_snapshot;
+        }
+        if (cbf_plan == nullptr)
+            cbf_lock.unlock();
+    }
+    if (cbf_plan != nullptr && !cbf_reinit)
+    {
+        const int direction_count = cbf_plan->direction_count;
+        if (static_cast<int>(this->cbf_projection_scratch.size()) != cov_chunks)
+            this->cbf_projection_scratch.resize(cov_chunks);
+        if (static_cast<int>(this->cbf_power_scratch.size()) != cov_chunks)
+            this->cbf_power_scratch.resize(cov_chunks);
+        for (int c = 0; c < cov_chunks; c++)
+        {
+            if (this->cbf_projection_scratch[c].rows() != direction_count ||
+                this->cbf_projection_scratch[c].cols() != 3)
+                this->cbf_projection_scratch[c].resize(direction_count, 3);
+            if (this->cbf_power_scratch[c].cols() != direction_count)
+                this->cbf_power_scratch[c].resize(direction_count);
+        }
+    }
     {
         std::vector<std::future<void>> futures;
         futures.reserve(cov_chunks);
@@ -292,23 +337,75 @@ void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
                 break;
             }
             futures.emplace_back(this->thread_pool->enqueue(
-                [this, start, end, data_points]()
+                [this, c, start, end, data_points, cbf_plan, cbf_reinit]()
                 {
+                    Eigen::MatrixXcd cbf_init_rw;
+                    if (cbf_plan != nullptr && cbf_reinit)
+                        cbf_init_rw.resize(this->snap_signal_matrix_freq_domain.rows(), cbf_plan->direction_count);
+                    const int plan_first = cbf_plan != nullptr ? cbf_plan->first_bin : 0;
+                    const int plan_end = cbf_plan != nullptr ? plan_first + cbf_plan->frequency_count : 0;
+                    const double alpha = this->exp_weighed_moving_average_index;
+                    const double alpha_1 = this->exp_weighed_moving_average_index_1;
+                    const double adjacent = this->adjacent_freq_average_index;
+                    const double adjacent_1 = this->adjacent_freq_average_index_1;
                     for (int i = start; i < end; i++)
                     {
-                        if (i <= 1 || i == data_points - 1)
-                        {
+                        const bool special = (i <= 1 || i == data_points - 1);
+                        if (special)
                             this->estimate_cov_matrix[i] = this->mean_cov_matrix[i];
+                        else
+                            this->estimate_cov_matrix[i] = adjacent_1 * this->mean_cov_matrix[i - 1] +
+                                                           adjacent * this->mean_cov_matrix[i] +
+                                                           adjacent_1 * this->mean_cov_matrix[i + 1];
+                        if (cbf_plan == nullptr || i < plan_first || i >= plan_end)
                             continue;
+                        const int p = i - plan_first;
+                        const Eigen::MatrixXcd &W = cbf_plan->weights[p];
+                        auto power_row = this->cbf_scan_bin_power.row(p);
+                        if (cbf_reinit)
+                        {
+                            cbf_init_rw.noalias() = this->estimate_cov_matrix[i] * W;
+                            power_row = (W.array().conjugate() * cbf_init_rw.array()).colwise().sum().real().matrix();
                         }
-                        this->estimate_cov_matrix[i] = this->adjacent_freq_average_index_1 * this->mean_cov_matrix[i - 1] +
-                                                       this->adjacent_freq_average_index * this->mean_cov_matrix[i] +
-                                                       this->adjacent_freq_average_index_1 * this->mean_cov_matrix[i + 1];
+                        else
+                        {
+                            Eigen::MatrixXcd &proj = this->cbf_projection_scratch[c];
+                            Eigen::RowVectorXd &contrib = this->cbf_power_scratch[c];
+                            if (special)
+                            {
+                                proj.col(0).noalias() = W.adjoint() * this->snap_signal_matrix_freq_domain.col(i);
+                                contrib = proj.col(0).array().abs2().matrix().transpose();
+                            }
+                            else
+                            {
+                                /* The three adjacent snapshot columns are contiguous:
+                                 * compute W(f).H * [X(f-1), X(f), X(f+1)] with one product
+                                 * so the weight matrix is read once per bin. */
+                                proj.noalias() = W.adjoint() *
+                                                 this->snap_signal_matrix_freq_domain.middleCols(i - 1, 3);
+                                contrib = (adjacent_1 * proj.col(0).array().abs2() +
+                                           adjacent * proj.col(1).array().abs2() +
+                                           adjacent_1 * proj.col(2).array().abs2())
+                                              .matrix()
+                                              .transpose();
+                            }
+                            power_row *= alpha_1;
+                            power_row += alpha * contrib;
+                        }
                     }
                 }));
         }
         beamedge::WaitForAllFutures(futures);
     }
+    if (!cbf_lock.owns_lock())
+        cbf_lock.lock();
+    ++this->covariance_update_epoch;
+    if (cbf_plan != nullptr)
+    {
+        this->cbf_scan_power_valid = true;
+        this->cbf_scan_power_epoch = this->covariance_update_epoch;
+    }
+    cbf_lock.unlock();
     this->is_cov_matrix_empty = false;
     this->first_snapshot = false;
     /* Cap at M to avoid overflow; M updates are also the point where covariance solves enable. */
@@ -321,6 +418,10 @@ void beamedge::BeamFormingEngine::SetCovarianceMatrixFittingParam(double snaps_w
     this->covariance_snap_window_size = snaps_window_size;
     this->adjacent_freq_average_index = adjacent_freq_average_index;
     this->UpdateParameters();
+    /* The incremental scan recurrence depends on alpha and the frequency-smoothing weights. */
+    std::lock_guard<std::mutex> lock(this->mut_cbf_scan);
+    this->cbf_scan_power_valid = false;
+    this->cbf_scan_power_epoch = 0;
 }
 
 void beamedge::BeamFormingEngine::SetWorkFrequencyRange(double lo, double hi)
@@ -386,6 +487,13 @@ void beamedge::BeamFormingEngine::ResetCovarianceMatrices()
     this->mean_cov_matrix.shrink_to_fit();
     this->estimate_cov_matrix.clear();
     this->estimate_cov_matrix.shrink_to_fit();
+    {
+        std::lock_guard<std::mutex> lock(this->mut_cbf_scan);
+        this->cbf_scan_plan.reset();
+        this->cbf_scan_power_valid = false;
+        this->cbf_scan_power_epoch = 0;
+        this->cbf_scan_bin_power.resize(0, 0);
+    }
 }
 
 void beamedge::BeamFormingEngine::GetWeightVectorValues(Eigen::MatrixXcd *dst) const
@@ -505,6 +613,7 @@ bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot 
                               this->array.SensitivityAt1kHzDb() -
                               10.0 * std::log10(0.5 * n * n * this->signal_window_mean_square);
     snapshot->update_count = this->covariance_update_count;
+    snapshot->first_bin_index = f_lo;
     return true;
 }
 
@@ -595,102 +704,152 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
             this->scan_cache_alt = alt;
             this->scan_cache_az = az;
             this->scan_cache_freq_list = snapshot.frequency_list;
+            ++this->scan_weight_generation;
         }
-        /* STEP 2: Chunked parallel power calculation. */
-        /* - CBF:   power(f, s) = W^H R W; for CBF scan W contains the normalized taper (sum = 1),
-         *          uniform W / M gives the classical W^H R W / M^2. - */
-        /* - Capon: power(f, s) = 1 / (W^H R^-1 W) using raw steering, falling back to uniform CBF per bin. - */
-        /* - Each chunk accumulates into a reused buffer, then a single reduction is done. - */
-        const double cbf_scale = use_mvdr_dl ? 1.0 / (static_cast<double>(M) * static_cast<double>(M)) : 1.0;
-        int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool),
-                                 SCAN_MAX_WORKER_CHUNKS,
-                                 f_count});
-        int chunk_size = (f_count + n_chunks - 1) / n_chunks;
-        if (static_cast<int>(this->scan_partial_power.size()) != n_chunks)
-            this->scan_partial_power.resize(n_chunks);
-        if (static_cast<int>(this->scan_rw_scratch.size()) != n_chunks)
-            this->scan_rw_scratch.resize(n_chunks);
-        if (static_cast<int>(this->scan_eig_solver_cache.size()) != n_chunks)
-            this->scan_eig_solver_cache.resize(n_chunks);
-        if (static_cast<int>(this->scan_ldlt_cache.size()) != n_chunks)
-            this->scan_ldlt_cache.resize(n_chunks);
-        if (static_cast<int>(this->scan_loaded_scratch.size()) != n_chunks)
-            this->scan_loaded_scratch.resize(n_chunks);
-        if (static_cast<int>(this->scan_denominator_scratch.size()) != n_chunks)
-            this->scan_denominator_scratch.resize(n_chunks);
-        for (int c = 0; c < n_chunks; c++)
+        /* STEP 1b: Maintain/use incremental CBF per-bin powers maintained by the
+         * covariance update workers. A new plan starts uninitialized; the scan falls
+         * back to snapshot-based computation until the next covariance update fills it. */
+        bool used_accumulated_power = false;
+        if (use_mvdr_dl)
         {
-            if (this->scan_partial_power[c].cols() != k)
-                this->scan_partial_power[c] = Eigen::RowVectorXd::Zero(k);
-            else
-                this->scan_partial_power[c].setZero();
-            if (this->scan_rw_scratch[c].rows() != M || this->scan_rw_scratch[c].cols() != k)
-                this->scan_rw_scratch[c].resize(M, k);
-            if (this->scan_loaded_scratch[c].rows() != M || this->scan_loaded_scratch[c].cols() != M)
-                this->scan_loaded_scratch[c].resize(M, M);
-            if (this->scan_denominator_scratch[c].cols() != k)
-                this->scan_denominator_scratch[c] = Eigen::RowVectorXd::Zero(k);
-        }
-        std::vector<std::future<void>> futures;
-        futures.reserve(n_chunks);
-        for (int c = 0; c < n_chunks; c++)
-        {
-            int start = c * chunk_size;
-            int end = std::min((c + 1) * chunk_size, f_count);
-            if (start >= end)
+            std::lock_guard<std::mutex> lock(this->mut_cbf_scan);
+            if (this->cbf_scan_plan != nullptr || this->cbf_scan_power_valid)
             {
-                break;
+                this->cbf_scan_plan.reset();
+                this->cbf_scan_power_valid = false;
+                this->cbf_scan_power_epoch = 0;
+                this->cbf_scan_bin_power.resize(0, 0);
             }
-            futures.emplace_back(this->thread_pool->enqueue(
-                [this, c, start, end, &snapshot, &weighting_power, use_capon, M, cbf_scale]()
+        }
+        else
+        {
+            std::lock_guard<std::mutex> lock(this->mut_cbf_scan);
+            const bool plan_valid = this->cbf_scan_plan != nullptr &&
+                                    this->cbf_scan_plan->generation == this->scan_weight_generation &&
+                                    this->cbf_scan_plan->first_bin == snapshot.first_bin_index &&
+                                    this->cbf_scan_plan->frequency_count == f_count &&
+                                    this->cbf_scan_plan->direction_count == k;
+            if (!plan_valid)
+            {
+                auto plan = std::make_shared<CbfScanPlan>();
+                plan->first_bin = snapshot.first_bin_index;
+                plan->frequency_count = f_count;
+                plan->direction_count = k;
+                plan->generation = this->scan_weight_generation;
+                plan->weights.resize(f_count);
+                for (int i = 0; i < f_count; i++)
+                    plan->weights[i] = this->scan_weight_cache[i];
+                this->cbf_scan_plan = std::move(plan);
+                this->cbf_scan_bin_power.resize(f_count, k);
+                this->cbf_scan_bin_power.setZero();
+                this->cbf_scan_power_valid = false;
+                this->cbf_scan_power_epoch = 0;
+            }
+            if (k > 0 && this->cbf_scan_power_valid &&
+                this->cbf_scan_power_epoch == this->covariance_update_epoch)
+            {
+                total_power.noalias() = weighting_power.transpose() * this->cbf_scan_bin_power;
+                used_accumulated_power = true;
+            }
+        }
+        if (!used_accumulated_power)
+        {
+            /* STEP 2: Chunked parallel power calculation. */
+            /* - CBF:   power(f, s) = W^H R W; for CBF scan W contains the normalized taper (sum = 1),
+             *          uniform W / M gives the classical W^H R W / M^2. - */
+            /* - Capon: power(f, s) = 1 / (W^H R^-1 W) using raw steering, falling back to uniform CBF per bin. - */
+            /* - Each chunk accumulates into a reused buffer, then a single reduction is done. - */
+            const double cbf_scale = use_mvdr_dl ? 1.0 / (static_cast<double>(M) * static_cast<double>(M)) : 1.0;
+            int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool),
+                                     SCAN_MAX_WORKER_CHUNKS,
+                                     f_count});
+            int chunk_size = (f_count + n_chunks - 1) / n_chunks;
+            if (static_cast<int>(this->scan_partial_power.size()) != n_chunks)
+                this->scan_partial_power.resize(n_chunks);
+            if (static_cast<int>(this->scan_rw_scratch.size()) != n_chunks)
+                this->scan_rw_scratch.resize(n_chunks);
+            if (static_cast<int>(this->scan_eig_solver_cache.size()) != n_chunks)
+                this->scan_eig_solver_cache.resize(n_chunks);
+            if (static_cast<int>(this->scan_ldlt_cache.size()) != n_chunks)
+                this->scan_ldlt_cache.resize(n_chunks);
+            if (static_cast<int>(this->scan_loaded_scratch.size()) != n_chunks)
+                this->scan_loaded_scratch.resize(n_chunks);
+            if (static_cast<int>(this->scan_denominator_scratch.size()) != n_chunks)
+                this->scan_denominator_scratch.resize(n_chunks);
+            for (int c = 0; c < n_chunks; c++)
+            {
+                if (this->scan_partial_power[c].cols() != k)
+                    this->scan_partial_power[c] = Eigen::RowVectorXd::Zero(k);
+                else
+                    this->scan_partial_power[c].setZero();
+                if (this->scan_rw_scratch[c].rows() != M || this->scan_rw_scratch[c].cols() != k)
+                    this->scan_rw_scratch[c].resize(M, k);
+                if (this->scan_loaded_scratch[c].rows() != M || this->scan_loaded_scratch[c].cols() != M)
+                    this->scan_loaded_scratch[c].resize(M, M);
+                if (this->scan_denominator_scratch[c].cols() != k)
+                    this->scan_denominator_scratch[c] = Eigen::RowVectorXd::Zero(k);
+            }
+            std::vector<std::future<void>> futures;
+            futures.reserve(n_chunks);
+            for (int c = 0; c < n_chunks; c++)
+            {
+                int start = c * chunk_size;
+                int end = std::min((c + 1) * chunk_size, f_count);
+                if (start >= end)
                 {
-                    Eigen::RowVectorXd &acc = this->scan_partial_power[c];
-                    Eigen::MatrixXcd &RW = this->scan_rw_scratch[c];
-                    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &eig = this->scan_eig_solver_cache[c];
-                    Eigen::LDLT<Eigen::MatrixXcd> &ldlt = this->scan_ldlt_cache[c];
-                    Eigen::MatrixXcd &R_loaded = this->scan_loaded_scratch[c];
-                    Eigen::RowVectorXd &denominator = this->scan_denominator_scratch[c];
-                    for (int i = start; i < end; i++)
+                    break;
+                }
+                futures.emplace_back(this->thread_pool->enqueue(
+                    [this, c, start, end, &snapshot, &weighting_power, use_capon, M, cbf_scale]()
                     {
-                        const Eigen::MatrixXcd &R = snapshot.covariance[i];
-                        const Eigen::MatrixXcd &W = this->scan_weight_cache[i];
-                        bool capon_ok = false;
-                        if (use_capon)
+                        Eigen::RowVectorXd &acc = this->scan_partial_power[c];
+                        Eigen::MatrixXcd &RW = this->scan_rw_scratch[c];
+                        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &eig = this->scan_eig_solver_cache[c];
+                        Eigen::LDLT<Eigen::MatrixXcd> &ldlt = this->scan_ldlt_cache[c];
+                        Eigen::MatrixXcd &R_loaded = this->scan_loaded_scratch[c];
+                        Eigen::RowVectorXd &denominator = this->scan_denominator_scratch[c];
+                        for (int i = start; i < end; i++)
                         {
-                            /* Diagonal loading caps the condition number at 1e3. */
-                            eig.compute(R);
-                            if (eig.info() == Eigen::Success)
+                            const Eigen::MatrixXcd &R = snapshot.covariance[i];
+                            const Eigen::MatrixXcd &W = this->scan_weight_cache[i];
+                            bool capon_ok = false;
+                            if (use_capon)
                             {
-                                const double lambda_max = eig.eigenvalues().maxCoeff();
-                                const double lambda_min = eig.eigenvalues().minCoeff();
-                                const double load = std::max(0.0, lambda_max / 1e3 - lambda_min);
-                                R_loaded = R;
-                                R_loaded.diagonal().array() += load;
-                                ldlt.compute(R_loaded);
-                                if (ldlt.info() == Eigen::Success)
+                                /* Diagonal loading caps the condition number at 1e3. */
+                                eig.compute(R);
+                                if (eig.info() == Eigen::Success)
                                 {
-                                    RW.noalias() = ldlt.solve(W);
-                                    denominator = (W.array().conjugate() * RW.array()).colwise().sum().real();
-                                    if (RW.allFinite() && (denominator.array() > 0.0).all())
+                                    const double lambda_max = eig.eigenvalues().maxCoeff();
+                                    const double lambda_min = eig.eigenvalues().minCoeff();
+                                    const double load = std::max(0.0, lambda_max / 1e3 - lambda_min);
+                                    R_loaded = R;
+                                    R_loaded.diagonal().array() += load;
+                                    ldlt.compute(R_loaded);
+                                    if (ldlt.info() == Eigen::Success)
                                     {
-                                        acc += (weighting_power(i) / denominator.array()).matrix();
-                                        capon_ok = true;
+                                        RW.noalias() = ldlt.solve(W);
+                                        denominator = (W.array().conjugate() * RW.array()).colwise().sum().real();
+                                        if (RW.allFinite() && (denominator.array() > 0.0).all())
+                                        {
+                                            acc += (weighting_power(i) / denominator.array()).matrix();
+                                            capon_ok = true;
+                                        }
                                     }
                                 }
                             }
+                            if (!capon_ok)
+                            {
+                                RW.noalias() = R * W;
+                                acc += (W.array().conjugate() * RW.array()).colwise().sum().real().matrix() *
+                                       (cbf_scale * weighting_power(i));
+                            }
                         }
-                        if (!capon_ok)
-                        {
-                            RW.noalias() = R * W;
-                            acc += (W.array().conjugate() * RW.array()).colwise().sum().real().matrix() *
-                                   (cbf_scale * weighting_power(i));
-                        }
-                    }
-                }));
+                    }));
+            }
+            beamedge::WaitForAllFutures(futures);
+            for (int c = 0; c < n_chunks; c++)
+                total_power += this->scan_partial_power[c];
         }
-        beamedge::WaitForAllFutures(futures);
-        for (int c = 0; c < n_chunks; c++)
-            total_power += this->scan_partial_power[c];
     }
     /* Convert to result */
     double max_power = total_power.maxCoeff();
