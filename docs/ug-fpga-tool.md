@@ -103,9 +103,9 @@ fpga_tool load sg-bram w_data.bin --offset 0x04 --size 1024
 | `-c`, `--config <file>` | FPGA config JSON (default `./configs/hardware/fpga_config.json`) |
 | `-h`, `--help` | Show help |
 
-## Legacy Flags
+## Short Flag Form
 
-The previous flag interface is still accepted, with arguments in any order:
+The `-p/-m/-f/-v/-s/-i/-o` short flag form accepts arguments in any order:
 
 ```text
 -p, --op      r / w / l  (also accepts read / write / list)

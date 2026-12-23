@@ -57,7 +57,7 @@ export XDMA_CROSS_COMPILE="/path/to/aarch64-linux-gnu-"
 export XDMA_KERNEL_DIR="/path/to/rk356x/kernel"
 ```
 
-`build.sh` 直接 export 这些变量, 由 `build_xdma.sh` 读取. 当前仓库把
+`build.sh` 直接 export 这些变量, 由 `build_xdma.sh` 读取. 仓库将
 `XDMA_CROSS_COMPILE` 指向 RK356x 预编译的 Linaro 6.3.1 工具链, 因此内核模块与
 userspace server 使用不同的工具链.
 
@@ -213,7 +213,7 @@ workflow 会缓存工具链压缩包. 编译器路径通过 `BEAMEDGE_C_COMPILER
 
 ## 4. PR 预检构建
 
-Pre-checkin 不再随每次 push 自动运行, 而是按需触发:
+Pre-checkin 按需触发:
 
 - 在 PR 评论区输入 `precheckin`
 - 运行 `./precheckin.sh`
@@ -236,7 +236,7 @@ precheckin --skip-test --package
 `--package` 才会继续生成 `beamedge/` 目录, `dist/BeamEdge-Server-<version>-aarch64.tar.gz`
 和 `SHA256SUMS.txt`, 并上传为 workflow artifact.
 
-`--skip-test` 会作为 `skip_test` 传给 workflow, 当前不改变行为, 保留给后续开发.
+`--skip-test` 会作为 `skip_test` 传给 workflow, 不改变行为.
 
 `--docs-only` 会跳过编译: 检查相对 `origin/main` 的 diff, 只有所有改动都在
 `docs/` 下或根目录 `VERSION` 文件时才通过; 否则运行失败并上报失败状态.
@@ -247,7 +247,7 @@ workflow 会先在检出的提交上写入 **`Pre-checkin`** commit status, 状�
 Checks 页面在运行过程中就能看到进度. 同时会创建 `Pre-checkin (details)`
 Check Run, 链接到同一次 Actions 运行.
 
-`main` ruleset 要求最新提交上存在该状态, 新 push 会让旧检查失效, 必须重新评论
+`main` ruleset 要求最新提交上存在该状态; push 会使已有检查结果失效, 必须重新评论
 `precheckin` 或运行脚本, 通过后才能合入. workflow 不会自动重跑.
 
 在分支上:
@@ -273,7 +273,7 @@ workflow 使用与发布流程相同的工具链和 `scripts/package_release.sh`
 
 工具链缓存与安装步骤位于
 [`.github/actions/install-aarch64-toolchain`](../.github/actions/install-aarch64-toolchain),
-由两个 workflow 共用. 如果以后启用 Merge Queue, 还需要重新加入
+由两个 workflow 共用. 如果启用 Merge Queue, 还需要加入
 `merge_group` 触发和自动触发路径.
 
 ## 5. 共用步骤与差异
@@ -302,7 +302,7 @@ scripts/verify_release.sh
 本地和 CI 的二进制并不完全相同, 因为编译器和链接方式不同:
 
 - 发布二进制静态链接 libstdc++/libgcc. 随包的 `librknnrt.so` 仍要求板端提供
-  兼容的 libstdc++ (`GLIBC_2.17` / `GLIBCXX_3.4.22` 或更新版本).
+  兼容的 libstdc++ (`GLIBC_2.17` / `GLIBCXX_3.4.22` 或更高版本).
 - 可在开发虚拟机检查 CI 产物要求的 glibc 符号版本:
 
 ```bash

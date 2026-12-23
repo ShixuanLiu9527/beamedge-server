@@ -24,7 +24,7 @@ Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
 - **Broadband beamforming**
   - pluggable `CBF`, `MVDR` and `DCRCB` algorithms behind a persistent `BeamFormingEngine`, plus a `no_bf` pass-through that bypasses the weight solve and outputs a selectable raw ADC channel (default `A1`/channel 0);
   - the engine owns the array, signal history, covariance matrices, scan state and FIR filter bank;
-  - switching algorithms keeps the covariance matrix warm, so a new algorithm starts from a converged estimate instead of restarting the snapshot count;
+  - switching algorithms keeps the covariance matrix warm and preserves the converged estimate without restarting the snapshot count;
   - array geometry is loaded from JSON and normalized to ADC channel order (`A1`-`A8`, `B1`-`B8`).
 - **FIR filter bank** - expected frequency response synthesized from the beamforming weights with FFTW3, converted to FIR coefficients and issued to the FPGA.
 - **Scan mode** - rate-limited covariance snapshots, selectable MVDR-DL or CBF power-map calculation (MVDR-DL falls back to CBF per bin), and normalized scan-frame publication.

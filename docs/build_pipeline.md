@@ -60,7 +60,7 @@ export XDMA_KERNEL_DIR="/path/to/rk356x/kernel"
 ```
 
 `build.sh` exports these variables directly, and `build_xdma.sh` reads them.
-The repository currently points `XDMA_CROSS_COMPILE` at the RK356x prebuilt
+The repository sets `XDMA_CROSS_COMPILE` to the RK356x prebuilt
 Linaro 6.3.1 toolchain, so the kernel module and the userspace server use
 different toolchains.
 
@@ -100,7 +100,7 @@ build.sh --all
 ```
 
 `deploy_run_dir()` only generates `beamedge/` when all three build artifacts
-exist. Running `build.sh --server` without a previous `build.sh --xdma` therefore
+exist. Running `build.sh --server` without first running `build.sh --xdma` therefore
 skips runtime-directory generation and prints a note.
 
 ### 2.3 Other commands
@@ -240,7 +240,7 @@ no package artifact is produced. `--package` additionally stages `beamedge/`,
 creates `dist/BeamEdge-Server-<version>-aarch64.tar.gz` and `SHA256SUMS.txt`, and
 uploads them as workflow artifacts.
 
-`--skip-test` is passed to the workflow as `skip_test` and currently has no
+`--skip-test` is passed to the workflow as `skip_test` and has no
 effect; it is reserved for future use.
 
 `--docs-only` skips the build. It checks the diff against `origin/main` and
@@ -254,8 +254,8 @@ request Checks view shows the run while it is in progress. It also creates a
 `Pre-checkin (details)` check run linked to the same Actions run.
 
 The `main` ruleset requires the `Pre-checkin` status on the latest commit, so a
-new push invalidates the previous run and blocks merging until Pre-checkin
-passes again on the new commit. The workflow does not re-run automatically;
+push invalidates the existing result and blocks merging until Pre-checkin
+passes on the latest commit. The workflow does not re-run automatically;
 comment `precheckin` again or run the script.
 
 From a branch:
@@ -312,7 +312,7 @@ The local and CI binaries are not byte-identical because they use different
 compilers and link modes:
 
 - The release binary links libstdc++ and libgcc statically. The bundled
-  `librknnrt.so` still requires the board to provide a compatible `libstdc++`
+  `librknnrt.so` requires the board to provide a compatible `libstdc++`
   (`GLIBC_2.17` / `GLIBCXX_3.4.22` or newer).
 - The glibc symbol version required by the CI binary can be checked in the
   development VM:

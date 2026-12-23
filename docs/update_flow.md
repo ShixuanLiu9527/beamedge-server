@@ -14,18 +14,18 @@ Exact frame layouts and command schemas are defined in
 | Array / FIR config update | Port `8080` control | `configs/array_config.json`, `configs/fir_config.json` (`length`) | After server restart |
 
 The server upgrade/downgrade flow never replaces the model or other configs;
-`configs/array_config.json` is partially updated (package `beam_forming_array.format`
-and `format/info` sections are replaced while the installed `beam_forming_array.array`
-geometry is preserved), and the hardware config is only replaced in force mode. The systemd unit
+during an update, the package `beam_forming_array.format` and
+`beam_forming_array.info` sections replace the installed sections while the installed
+`beam_forming_array.array` geometry is preserved, and the hardware config is only replaced in force mode. The systemd unit
 `/etc/systemd/system/beamedge-server.service` is generated on the board by
 `scripts/setup/install_server_service.sh` from the packaged template
 `scripts/setup/beamedge-server.service.template`. During an online update in
 systemd mode, if the rendered template differs from the installed unit, the
-updater backs up the old unit, atomically replaces it and runs
+updater backs up the installed unit, atomically replaces it and runs
 `systemctl daemon-reload`; if the content is identical it is skipped. The
 update flow does not run `systemctl enable/disable` and does not modify
 drop-ins under `beamedge-server.service.d/`. The unit file itself is not in
-the package. The release tarball is still the complete `beamedge/` runtime
+the package. The release tarball is a complete `beamedge/` runtime
 tree, so the same archive can also be used for a fresh installation.
 
 Components involved:
@@ -110,9 +110,9 @@ The helper and script verify all of the following:
    formatting and object key order are ignored; a missing, malformed or
    value-different file rejects both upgrades and downgrades, unless
    `update_prepare` was called with `force`. In force mode the package config
-   is still validated as JSON and is installed during apply. Other config
+   is validated as JSON and is installed during apply. Other config
    files are not checked because they are software-side configuration, and
-   they are never replaced by an update anyway.
+   they are not replaced by an update.
 
 If verification fails, the server writes `state: "failed"` with the error
 message and returns `UPDATE_RESULT {"ok":false,...}`. The client can call
@@ -125,18 +125,15 @@ If verification passes, the server sets `state: "applying"`, returns
 `apply_update.sh --apply` detached. When the server runs under systemd the
 updater is launched as a separate transient unit so stopping
 `beamedge-server.service` does not kill it; manual starts use `setsid`/`nohup`.
-The old server then exits as the updater stops it. The updater:
+The running server then exits as the updater stops it. The updater:
 
 1. Re-verifies the package, then extracts and validates the package updater
    files (`beamedge/scripts/update/apply_update.sh` and
    `beamedge/scripts/update/beamedge-update-tool`). If either differs from the
    installed copy, it re-executes the package `apply_update.sh` with the
-   package helper so the new updater logic (including the array config merge)
-   applies to this transaction. The active updater then takes an exclusive
-   lock (`.update/lock`) so concurrent updates cannot run. Older installed
-   updaters without this self-upgrade behavior run their own logic for the
-   first upgrade; the server accepts array configs lacking the SPL calibration
-   fields by using defaults.
+   package helper so the current transaction uses the package updater logic
+   (including the array config merge). The active updater then takes an
+   exclusive lock (`.update/lock`) so concurrent updates cannot run.
 2. Detects the restart mode:
    - **systemd mode**: `beamedge-server.service` is active; uses
      `systemctl stop/start` and `systemctl is-active`.
@@ -157,7 +154,7 @@ The old server then exits as the updater stops it. The updater:
    into `.update/backup-<timestamp>-<from_version>.bak/`; in systemd mode, if
    the rendered service unit differs from the installed
    `/etc/systemd/system/beamedge-server.service`, the installed unit is also
-   backed up there. The old helper copy is used for the remainder of the
+   backed up there. The backup copy of the helper is used for the remainder of the
    running apply script so replacing the helper does not affect the current
    transaction. The extracted `run_server.sh` is checked with `bash -n`, the
    helper is checked by running `--help`, and the service unit template is
@@ -182,11 +179,11 @@ The old server then exits as the updater stops it. The updater:
    metadata, cleans up temporary files, and retains only the two most recent
    `.bak` backup directories under `.update/`.
 10. On health-check failure (or replacement failure), normal mode restores the
-    backed-up files and service unit (reloading systemd), and restarts the old
+    backed-up files and service unit (reloading systemd), and restarts the backed-up
     version, writing `state: "rolled_back"` (or `failed` if the server cannot
-    be started). Force mode keeps the new files; if PCIe cannot be enumerated
+    be started). Force mode keeps the installed files; if PCIe cannot be enumerated
     or health fails, it writes `state: "success"` with a reboot message and
-    reboots when `beamedge-server.service` is enabled; the new server starts
+    reboots when `beamedge-server.service` is enabled; the updated server starts
     after boot.
 
 ### 2.5 Query status
@@ -207,12 +204,12 @@ The response fields are `state`, `from_version`, `to_version`,
 | `receiving` | Receiving or resuming package chunks |
 | `verifying` | Running SHA-256, archive, version and hardware-config checks |
 | `applying` | Updater launched; stopping/replacing/restarting server |
-| `success` | New server started and passed the health check |
+| `success` | Updated server started and passed the health check |
 | `failed` | Preparation, upload or verification failed |
-| `rolled_back` | New server failed health check or replacement; old version restored |
+| `rolled_back` | Updated server failed health check or replacement; backed-up version restored |
 
 `update_state.json` persists across restarts, so `update_status` can be read
-from the newly started server. The state file records `state`,
+from the restarted server. The state file records `state`,
 `from_version`, `to_version`, `message` and `updated_at`.
 
 ## 3. `beamedge/version.json`
@@ -232,8 +229,8 @@ The release package contains `version.json` at the `beamedge/` root:
 - `version` is the package version (generated from the root `VERSION` file),
   reported by `ack` and `get_status`.
 - `arch` must match the installed architecture (`aarch64`).
-- `kernel_vermagic` must match the installed `xdma.ko` / previous
-  `version.json`.
+- `kernel_vermagic` must match the installed `xdma.ko` /
+  installed `version.json`.
 - `server` reads `./version.json` on startup; if it is missing,
   `server_version` is `unknown`.
 
@@ -258,7 +255,7 @@ is active.
 4. `model_update_abort` with `{"token":"..."}` cancels the upload and removes
    the temporary file.
 
-The new model takes effect after the server restarts.
+The uploaded model takes effect after the server restarts.
 
 ## 5. Array and FIR Configuration Flows (port 8080)
 

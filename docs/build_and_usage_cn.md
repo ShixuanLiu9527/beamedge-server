@@ -359,7 +359,7 @@ workflow 具有 `contents: write` 权限, 使用临时的 `GITHUB_TOKEN`, 不需
 
 workflow 不编译 XDMA 内核模块, 也不需要目标内核源码树. 它直接打包
 `.github/prebuilt/xdma.ko` (内核 `4.19.232`, aarch64). 本地根目录 `build.sh`
-仍然是唯一编译内核模块的流程:
+是唯一编译内核模块的流程:
 
 ```bash
 sudo bash ./build.sh --xdma
