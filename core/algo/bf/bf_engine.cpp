@@ -602,7 +602,9 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
         /* - Capon: power(f, s) = 1 / (W^H R^-1 W) using raw steering, falling back to uniform CBF per bin. - */
         /* - Each chunk accumulates into a reused buffer, then a single reduction is done. - */
         const double cbf_scale = use_mvdr_dl ? 1.0 / (static_cast<double>(M) * static_cast<double>(M)) : 1.0;
-        int n_chunks = std::min(EffectiveWorkerCount(this->thread_pool), f_count);
+        int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool),
+                                 SCAN_MAX_WORKER_CHUNKS,
+                                 f_count});
         int chunk_size = (f_count + n_chunks - 1) / n_chunks;
         if (static_cast<int>(this->scan_partial_power.size()) != n_chunks)
             this->scan_partial_power.resize(n_chunks);
