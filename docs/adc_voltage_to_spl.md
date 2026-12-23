@@ -26,14 +26,14 @@ the conversion used by the FFT/covariance scan pipeline.
 Let `rms_voltage` be the AC RMS value of `voltage_samples`, after subtracting the sample mean. With the SPL reference pressure `20e-6 Pa`:
 
 $$
-L_p\ [\mathrm{dB\ SPL}]
-=20\log_{10}\left(\frac{\mathrm{rms\_voltage}}{1\ \mathrm{V}}\right)
+L_p[\text{dB SPL}]
+=20\log_{10}\left(\frac{\mathrm{rms\_voltage}}{1\text{ V}}\right)
 -20\log_{10}\left(\text{op-amp-gain}\right)
 -\text{sensitivity-at-1kHz-dB}
 +93.9794
 $$
 
-The constant is $-20\log_{10}(20\times10^{-6})$. No change of units or renaming of the two parameters is required.
+The constant is `-20*log10(20e-6)`. No change of units or renaming of the two parameters is required.
 
 ## 3. Pseudocode
 
@@ -70,48 +70,50 @@ RETURN spl_dB
 
 ## 5. Scan Pipeline SPL Conversion
 
-The scan path does not compute a time-domain RMS directly. For each block of
-`N = signal_points` voltage samples on ADC channel $m$, the sample mean is
-subtracted, the Hamming window $w[n]$ is applied, and an unnormalized one-sided
-FFT is computed:
+For each block of `N = signal_points` ADC voltage samples, form the channel
+vector `x[n]` of length `M`, subtract the block mean, apply the Hamming window
+`w[n]`, and compute an unnormalized one-sided FFT:
 
 $$
-x_{m,\mathrm{ac}}[n] = x_m[n] - \frac{1}{N}\sum_{l=0}^{N-1}x_m[l]
+\mathbf{x}[n]=[x_1[n],\ldots,x_M[n]]^T,
+\qquad
+\bar{\mathbf{x}}=\frac{1}{N}\sum_{n=0}^{N-1}\mathbf{x}[n]
 $$
 
 $$
-X_m(k)
-=\sum_{n=0}^{N-1} w[n]\cdot x_{m,\mathrm{ac}}[n]\cdot
+\mathbf{X}(k)
+=\sum_{n=0}^{N-1}w[n]\left(\mathbf{x}[n]-\bar{\mathbf{x}}\right)
 e^{-j2\pi kn/N},
 \qquad k=0,\ldots,N/2
 $$
 
-The engine stacks all channels into the vector
-$\mathbf{X}(k)=[X_1(k),\ldots,X_M(k)]^T$ and estimates the in-band covariance
-matrices $\mathbf{R}(k)=E[\mathbf{X}(k)\mathbf{X}(k)^H]$ (EWMA over blocks plus
-adjacent-bin frequency smoothing). `ScanForPositionPower()` then sums the
-beamformed power over the in-band bins:
+The engine estimates the in-band covariance matrices over blocks and adjacent
+frequency bins:
+
+$$
+\mathbf{R}(k)=E\left[\mathbf{X}(k)\mathbf{X}(k)^H\right]
+$$
+
+`ScanForPositionPower()` sums the beamformed power over the in-band bins:
 
 $$
 P_{\mathrm{scan}}(s)
-=\sum_{k\in\mathcal{B}} \mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}
-\approx \sum_{k\in\mathcal{B}} |X_s(k)|^2
+=\sum_{k\in\mathcal{B}}\mathbf{w}_{k,s}^H\mathbf{R}(k)\mathbf{w}_{k,s}
 $$
 
 For the real AC-coupled, Hamming-windowed block, Parseval's relation gives:
 
 $$
 \sum_{k=0}^{N/2}|X(k)|^2
-\approx \frac{N^2\overline{w^2}}{2}\cdot V_{\mathrm{rms}}^2
+\approx\frac{N^2\overline{w^2}}{2}\cdot V_{\mathrm{rms}}^2
 $$
 
-where `1/2` accounts for the one-sided spectrum and
-$\overline{w^2}=(1/N)\sum_n w[n]^2\approx 0.39919$ for the Hamming window used
-by `GetWindow()` (the exact value is computed from the window at `N`). Substituting
-`V_rms²` into the SPL formula and using the already summed scan power gives:
+where `mean(w^2)` is the mean square of the Hamming window used by `GetWindow()`
+(about `0.39919` at `N = 1024`; computed from the actual window at `N`).
+Substituting `V_rms^2` into the SPL formula gives:
 
 $$
-L_p(s)\ [\mathrm{dB\ SPL}]
+L_p(s)[\text{dB SPL}]
 =10\log_{10}P_{\mathrm{scan}}(s)
 -10\log_{10}\left(\frac{N^2\overline{w^2}}{2}\right)
 -20\log_{10}\left(\text{op-amp-gain}\right)
@@ -119,7 +121,7 @@ L_p(s)\ [\mathrm{dB\ SPL}]
 +93.9794
 $$
 
-Equivalently, with $P_{\mathrm{dB}}=10\log_{10}P_{\mathrm{scan}}$:
+Equivalently, with `P_dB = 10*log10(P_scan)`:
 
 $$
 L_p(s)=P_{\mathrm{dB}}
@@ -132,102 +134,100 @@ $$
 
 ### 5.1 Scan Power Calculation
 
-Let $M$ be the array element count, $k$ the in-band FFT bin index, and $s$ a
+Let `M` be the array element count, `k` the in-band FFT bin index, and `s` a
 candidate scan direction. Using the same steering phase convention as the
-implementation (`scan_timedelay = -(p_m . u_s) / c`), the steering vector is:
+implementation (`scan_timedelay = -(p_m . u_s) / c`):
 
 $$
-a_{m,k,s} = \exp\left(j 2\pi f_k \frac{\mathbf{p}_m\cdot\mathbf{u}_s}{c}\right),
+\left[\mathbf{a}_{k,s}\right]_m
+=\exp\left(j2\pi f_k\frac{\mathbf{p}_m\cdot\mathbf{u}_s}{c}\right),
 \qquad m=1,\ldots,M
 $$
 
-The covariance matrix used at bin $k$ is the frequency-smoothed estimate
-$\mathbf{R}(k)$; its smoothing weights sum to one, so the summed in-band power is
-preserved.
+The covariance matrix `R(k)` used at bin `k` is frequency-smoothed with weights
+summing to one, preserving the summed in-band power.
 
 **CBF scan** (`enable_scan` with `algorithm="cbf"`):
 
-- The spatial taper weights $\tilde{w}_{m,s}$ (uniform or Chebyshev) are
-  normalized so that $\sum_{m=1}^{M}\tilde{w}_{m,s}=1$.
-- The CBF weight vector is
-  $\mathbf{w}_{k,s} = [\tilde{w}_{m,s}a_{m,k,s}]_m$.
-- Aligning the channel spectra with the direction-$s$ steering phase and spatial
-  taper gives the equivalent source spectrum for direction $s$:
+- The spatial taper vector is normalized so that its weights sum to one:
 
 $$
-X_s(k)
-=\mathbf{w}_{k,s}^{H}\mathbf{X}(k)
-=\sum_{m=1}^{M}\tilde{w}_{m,s}\cdot a_{m,k,s}^{*}\cdot X_m(k)
+\tilde{\mathbf{w}}_s=[\tilde{w}_{m,s}]_{m=1}^{M},
+\qquad
+\sum_{m=1}^{M}\tilde{w}_{m,s}=1
 $$
 
-- The per-bin CBF power expanded with the covariance matrix is:
+- The CBF weight vector is the element-wise product:
 
 $$
-P_k^{\mathrm{CBF}}(s)
-=\mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}
-=\sum_{m=1}^{M}\sum_{n=1}^{M}
-\tilde{w}_{m,s}\tilde{w}_{n,s}\cdot
-a_{m,k,s}^{*}\cdot R_{mn}(k)\cdot a_{n,k,s}
+\mathbf{w}_{k,s}=\tilde{\mathbf{w}}_s\odot\mathbf{a}_{k,s}
 $$
 
-- The summed CBF scan power is:
+- Aligning the channel spectra with the direction-`s` steering phase and taper
+  gives the equivalent source spectrum:
 
 $$
-P_{\mathrm{scan}}(s)
-=\sum_{k\in\mathcal{B}}P_k^{\mathrm{CBF}}(s)
+X_s(k)=\mathbf{w}_{k,s}^H\mathbf{X}(k)
 $$
 
-For a single-snapshot covariance $\mathbf{X}(k)\mathbf{X}(k)^H$,
-$P_k^{\mathrm{CBF}}(s)=|X_s(k)|^2$; with the time-smoothed covariance used by
-the server, $P_k^{\mathrm{CBF}}(s)=E[|X_s(k)|^2]$. For a coherent plane wave
-arriving from direction $s$, $X_m(k)=a_{m,k,s}X_0(k)$; substituting into
-$X_s(k)$ cancels the steering phases and the normalized taper gives
-$\sum_m\tilde{w}_{m,s}=1$, so $X_s(k)=X_0(k)$ and
-$P_k^{\mathrm{CBF}}(s)\approx|X_s(k)|^2$.
+- The per-bin and summed CBF scan power are:
+
+$$
+P_k^{\mathrm{CBF}}(s)=\mathbf{w}_{k,s}^H\mathbf{R}(k)\mathbf{w}_{k,s}
+$$
+
+$$
+P_{\mathrm{scan}}(s)=\sum_{k\in\mathcal{B}}P_k^{\mathrm{CBF}}(s)
+$$
+
+With a single-snapshot covariance, `P_k^CBF(s) = |X_s(k)|^2`; with the
+time-smoothed covariance used by the server, `P_k^CBF(s) = E[|X_s(k)|^2]`.
+For a coherent plane wave from direction `s`, the channel spectra align after
+steering and the normalized taper yields `P_k^CBF(s) ≈ |X_s(k)|^2`.
 
 **MVDR-DL / Capon scan** (default `algorithm="mvdr_dl"`):
 
-- Use raw steering $\mathbf{a}_{k,s}$ (no taper normalization).
-- Diagonal loading caps the condition number at $10^3$:
+- Use raw steering `a_{k,s}` without taper normalization.
+- Diagonal loading caps the condition number at `10^3`:
 
 $$
 \lambda_k
-=\max\left(0,\ \frac{\lambda_{\max}(\mathbf{R}(k))}{10^3}
--\lambda_{\min}(\mathbf{R}(k))\right)
-$$
-
-$$
-\mathbf{R}_{\mathrm{loaded}}(k)
-=\mathbf{R}(k)+\lambda_k\mathbf{I}
+=\max\left(0,\frac{\lambda_{\max}(\mathbf{R}(k))}{10^3}
+-\lambda_{\min}(\mathbf{R}(k))\right),
+\qquad
+\mathbf{R}_{\mathrm{loaded}}(k)=\mathbf{R}(k)+\lambda_k\mathbf{I}
 $$
 
 - The per-bin Capon power is:
 
 $$
 P_k^{\mathrm{MVDR}}(s)
-=\frac{1}{\mathbf{a}_{k,s}^{H}
-\left(\mathbf{R}(k)+\lambda_k\mathbf{I}\right)^{-1}\mathbf{a}_{k,s}}
+=\frac{1}{\mathbf{a}_{k,s}^H\mathbf{R}_{\mathrm{loaded}}(k)^{-1}\mathbf{a}_{k,s}}
 $$
 
-- If the covariance has not yet accumulated $M$ updates
-  (`update_count < M`), or a bin's eigensystem/denominator is invalid, that bin
-  falls back to uniform CBF:
+- If the covariance has not accumulated `M` updates (`update_count < M`), or a
+  bin's eigensystem/denominator is invalid, that bin falls back to uniform CBF:
 
 $$
 P_k^{\mathrm{fallback}}(s)
-=\frac{1}{M^2}\mathbf{a}_{k,s}^{H}\mathbf{R}(k)\mathbf{a}_{k,s}
+=\frac{1}{M^2}\mathbf{a}_{k,s}^H\mathbf{R}(k)\mathbf{a}_{k,s}
 $$
 
-- The total scan power is again $P_{\mathrm{scan}}(s)=\sum_{k\in\mathcal{B}}P_k(s)$.
-  At a source peak in a high-SNR plane wave, $P_k^{\mathrm{MVDR}}(s)\approx|X_s(k)|^2$;
-  residual noise and diagonal loading add a small bias, especially at low SNR.
-  Therefore the same Parseval-based SPL calibration applies to both CBF and
-  MVDR-DL scan power.
+- The total scan power is:
+
+$$
+P_{\mathrm{scan}}(s)=\sum_{k\in\mathcal{B}}P_k(s)
+$$
+
+At a high-SNR plane-wave source peak, `P_k^MVDR(s) ≈ |X_s(k)|^2`; residual noise
+and diagonal loading add a small bias, especially at low SNR. The
+Parseval-based SPL calibration therefore applies to both CBF and MVDR-DL scan
+power.
 
 ### 5.2 Frequency Weighting
 
-Scan SPL supports IEC 61672 frequency weighting applied per in-band FFT bin before
-summing:
+Scan SPL supports IEC 61672 frequency weighting applied per in-band FFT bin
+before summing:
 
 $$
 P_{\mathrm{scan},w}(s)
@@ -236,12 +236,12 @@ P_{\mathrm{scan},w}(s)
 G_w(f_k)=10^{L_w(f_k)/10}
 $$
 
-where $P_k(s)$ is the per-bin CBF or MVDR-DL scan power and $L_w(f)$ is the
-weighting response in dB at bin frequency $f_k$. The same bin weights apply to
-both CBF and MVDR-DL scan; the SPL calibration offset is unchanged.
+where `P_k(s)` is the per-bin CBF or MVDR-DL scan power and `L_w(f_k)` is the
+weighting response in dB. The same bin weights apply to both CBF and MVDR-DL
+scan; the SPL calibration offset is unchanged.
 
-- **Z weighting**: $L_Z(f)=0$ dB and $G_Z(f)=1$ for all frequencies; this is the
-  unweighted (flat) response.
+- **Z weighting**: `L_Z(f) = 0 dB` and `G_Z(f) = 1` at all frequencies; this is
+  the unweighted (flat) response.
 - **A weighting** (IEC 61672):
 
 $$
@@ -262,18 +262,17 @@ L_B(f)
 \right)+0.17
 $$
 
-For both A and B weighting, $L_w(1000\ \mathrm{Hz})=0$ dB, so a 1 kHz calibrator
-reads the same as in Z mode. The weighting is band-limited to the configured
-scan band (`[lower_frequency, upper_frequency]`); it does not add out-of-band
-energy. Clients select the mode with `enable_scan` `"weighting":"Z"|"A"|"B"`
-and query the active mode through `get_status` (`scan_weighting`).
+A and B weighting are normalized to `0 dB` at 1 kHz, so a 1 kHz calibrator reads
+the same in Z, A and B modes. Weighting is band-limited to the configured scan
+band `[lower_frequency, upper_frequency]` and does not add out-of-band energy.
+Clients select the mode with `enable_scan` `"weighting":"Z"|"A"|"B"` and query
+the active mode through `get_status` (`scan_weighting`).
 
 ### 5.3 Implementation Notes
 
-- The implementation calculates CBF power directly in covariance form
-  $\mathbf{w}_{k,s}^{H}\mathbf{R}(k)\mathbf{w}_{k,s}$ and does not construct a
-  separate beamformed time-domain signal per scan direction; $X_s(k)$ above is
-  the equivalent source-spectrum representation for direction $s$.
+- CBF power is calculated directly in covariance form `w^H R w`; no separate
+  beamformed time-domain signal is constructed per scan direction. `X_s(k)`
+  above is the equivalent source-spectrum representation.
 - `SCAN_DATA` carries dB SPL values in the min/max-normalized payload (header
   fields `min_power_mdb` / `max_power_mdb` are mdB SPL). See
   [Network Protocol](protocol_cmd.md) for the frame layout.
@@ -298,43 +297,41 @@ spl_dB = min_power_mdb / 1000
 
 ### 6.1 Reverse-log Conversion to Linear Sound Pressure
 
-The SPL reference pressure is $p_0 = 20\ \mu\mathrm{Pa} = 20\times10^{-6}\ \mathrm{Pa}$.
-By the definition of sound pressure level,
+The SPL reference pressure is `p0 = 20e-6 Pa`. By the definition of sound
+pressure level:
 
 $$
-L_p = 20\log_{10}\left(\frac{p_{\mathrm{rms}}}{p_0}\right)
+L_p=20\log_{10}\left(\frac{p_{\mathrm{rms}}}{p_0}\right)
 $$
 
-the linear RMS sound pressure recovered from the server's `spl_dB` ($L_p$) is:
+the linear RMS sound pressure recovered from the server's `spl_dB` (`L_p`) is:
 
 $$
 p_{\mathrm{rms}}
-= p_0\cdot 10^{L_p/20}
-= (20\times10^{-6}\ \mathrm{Pa})\cdot 10^{L_p/20}
+=p_0\cdot 10^{L_p/20}
+=(20\times10^{-6}\text{ Pa})\cdot 10^{L_p/20}
 $$
 
 Equivalently, the relative linear pressure amplitude and the squared-pressure
 (power) ratio are:
 
 $$
-\frac{p_{\mathrm{rms}}}{p_0} = 10^{L_p/20}
+\frac{p_{\mathrm{rms}}}{p_0}=10^{L_p/20}
 \qquad\text{and}\qquad
-\left(\frac{p_{\mathrm{rms}}}{p_0}\right)^2 = 10^{L_p/10}
+\left(\frac{p_{\mathrm{rms}}}{p_0}\right)^2=10^{L_p/10}
 $$
 
-For example, $L_p = 94\ \mathrm{dB\ SPL}$ gives
-$p_{\mathrm{rms}} \approx 1.002\ \mathrm{Pa}$, and
-$L_p = 60\ \mathrm{dB\ SPL}$ gives $p_{\mathrm{rms}} \approx 0.020\ \mathrm{Pa}$.
+For example, `L_p = 94 dB SPL` gives `p_rms ≈ 1.002 Pa`, and `L_p = 60 dB SPL`
+gives `p_rms ≈ 0.020 Pa`.
 
 Then convert to the desired linear representation:
 
 - **Linear pressure amplitude** (true amplitude-linear sound pressure for client
-  linear display): use `p_ratio = 10^(spl_dB / 20)` (relative to $p_0$) or
+  linear display): use `p_ratio = 10^(spl_dB / 20)` (relative to `p0`) or
   `p_pa = 20e-6 * 10^(spl_dB / 20)` (in Pa). Normalize a linear color scale in
   this pressure domain if displaying linear sound pressure.
-- **Linear power / squared-pressure ratio** (matches the client
-  "linear power" mode): use `linear_power = 10^(spl_dB / 10)`, i.e.
-  `(p / p0)^2`.
+- **Linear power / squared-pressure ratio** (matches the client "linear power"
+  mode): use `linear_power = 10^(spl_dB / 10)`, i.e. `(p / p0)^2`.
 
 Notes:
 
