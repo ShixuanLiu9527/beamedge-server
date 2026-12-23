@@ -136,7 +136,7 @@ namespace beamedge
         std::atomic<int> cbuf_cycle_us{0};                 /* = desc_cycle_us / 5 */
         std::atomic<uint32_t> cbuf_queue_size;             /* MAX size of circular buffer queue */
         std::atomic<bool> scan_enable{false};              /* Scan enable flag */
-        std::atomic<bool> scan_options_changed{false};     /* Scan options changed flag */
+        std::atomic<bool> scan_options_changed{false};     /* Scan weight-affecting options changed flag */
         std::atomic<bool> scan_options_initialized{false}; /* Scan options initialized flag */
 
         /* Optional consumers; set before run() and left unchanged while running. */

@@ -1,6 +1,7 @@
 #ifndef BEAM_FORMING_ENGINE_H
 #define BEAM_FORMING_ENGINE_H
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include "algo/bf/bf_array.h"
@@ -27,6 +28,7 @@ namespace beamedge
         double fs;                                   /* Sampling frequency at snapshot time */
         double spl_offset_db = 0.0;                  /* Offset added to 10*log10(scan power) to obtain dB SPL */
         int update_count = 0;                        /* Covariance update count at snapshot time, capped at M */
+        int first_bin_index = 0;                     /* Global engine frequency-bin index of covariance[0] */
     };
 
     /**
@@ -67,6 +69,21 @@ namespace beamedge
         std::vector<double> scan_cache_alt;                      /* Cache key: altitude list, controlled by mut_scan */
         std::vector<double> scan_cache_az;                       /* Cache key: azimuth list, controlled by mut_scan */
         Eigen::VectorXd scan_cache_freq_list;                    /* Cache key: in-band frequency list, controlled by mut_scan */
+        uint64_t scan_weight_generation = 0;                     /* Incremented when scan_weight_cache is rebuilt, controlled by mut_scan */
+        struct CbfScanPlan
+        {
+            int first_bin = 0;                                   /* Global engine frequency-bin index of weights[0] */
+            int frequency_count = 0;
+            int direction_count = 0;
+            uint64_t generation = 0;                             /* scan_weight_generation at plan creation */
+            std::vector<Eigen::MatrixXcd> weights;               /* Per-bin CBF scan weights W{f}, size M x direction_count */
+        };
+        std::mutex mut_cbf_scan;                                 /* Protects incremental CBF scan plan/power shared by algorithm and scan threads */
+        std::shared_ptr<const CbfScanPlan> cbf_scan_plan;        /* Immutable CBF scan plan consumed by algorithm thread, controlled by mut_cbf_scan */
+        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> cbf_scan_bin_power; /* Size: frequency_count x direction_count, unweighted per-bin CBF scan power, controlled by mut_cbf_scan */
+        bool cbf_scan_power_valid = false;                       /* True once cbf_scan_bin_power matches covariance_update_epoch, controlled by mut_cbf_scan */
+        uint64_t cbf_scan_power_epoch = 0;                       /* covariance_update_epoch represented by cbf_scan_bin_power, controlled by mut_cbf_scan */
+        uint64_t covariance_update_epoch = 0;                    /* Incremented after every covariance update, controlled by mut_cbf_scan */
         BeamFormingArray array;                                  /* beamforming array (also provides scan geometry) */
         Eigen::MatrixXcd snap_signal_matrix_freq_domain;         /* Size: (M) x (N / 2 + 1) */
         Eigen::MatrixXcd steering_vectors;                       /* Size: (M) x (N / 2 + 1) */
@@ -86,6 +103,8 @@ namespace beamedge
         aligned_vector<Eigen::MatrixXcd> mean_cov_matrix;        /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         aligned_vector<Eigen::MatrixXcd> estimate_cov_matrix;    /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         std::vector<Eigen::MatrixXcd> covariance_update_scratch; /* Size: n_chunks, one M x M scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
+        std::vector<Eigen::MatrixXcd> cbf_projection_scratch;    /* Size: n_chunks, one direction_count x 3 projection scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
+        std::vector<Eigen::RowVectorXd> cbf_power_scratch;       /* Size: n_chunks, one direction_count power contribution scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
 
         std::vector<Eigen::RowVectorXd> scan_partial_power;                                 /* Reused per-chunk partial sums (ScanForPositionPower), scan thread only */
         Eigen::RowVectorXd scan_total_power;                                                /* Reused total power accumulator (ScanForPositionPower), scan thread only */
@@ -185,8 +204,13 @@ namespace beamedge
 
         /* STEP 3: UPDATE COVARIANCE MATRIX */
 
-        /** @brief Update covariance matrix. */
-        void UpdateCovarianceMatrix();
+        /**
+         * @brief Update covariance matrix.
+         *
+         * @param cbf_scan_active true when the CBF scan thread is enabled and has a consumer;
+         *        allows the covariance update workers to maintain incremental CBF scan powers.
+         */
+        void UpdateCovarianceMatrix(bool cbf_scan_active = false);
 
         /**
          * @brief Set target direction.
@@ -296,8 +320,10 @@ namespace beamedge
          * @note Scan weights only depend on (fs, scan geometry, wave velocity) and are cached; they are
          * @note NOT recomputed unless `need_regenerate` is set or the cache key (fs / alt / az / wave_velocity /
          * @note frequency list) has changed.
-         * @note Lock-free: reads only the caller-provided `snapshot` and the scan-only weight cache, so it
-         * @note can be called outside any lock as long as scan calls do not overlap.
+         * @note The caller-provided `snapshot` and the scan-only weight cache need no caller lock as long as
+         * @note scan calls do not overlap. CBF mode reuses incremental per-bin powers maintained by
+         * @note UpdateCovarianceMatrix() under an internal lock; when available, the per-bin covariance
+         * @note quadratic forms are not recomputed in the scan thread.
          *
          * @param res output scan result (dB SPL when log=true). Size: alt.size()
          * @param max_value output max value in scan result. (optional, can be NULL)
