@@ -26,7 +26,7 @@ namespace beamedge
     class FPGAController;
     class FaultDetector;
     class ThreadPool;
-    struct ScanCovarianceSnapshot;
+    struct ScanFrameSnapshot;
 
     struct BeamformerResultMeta
     {
@@ -100,10 +100,10 @@ namespace beamedge
         ScanTaperType scan_taper_type;                               /* controlled by mut_scan_opt */
         double scan_taper_sidelobe_db;                               /* controlled by mut_scan_opt */
         ScanWeighting scan_weighting;                                /* controlled by mut_scan_opt */
-        std::atomic<uint64_t> scan_generation{0};                    /* incremented when a new covariance snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
+        std::atomic<uint64_t> scan_generation{0};                    /* incremented when a new scan frame snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
         std::atomic<uint64_t> scan_options_generation{0};            /* incremented when points/alt_min/wave velocity change */
         std::mutex mut_scan_snapshot;                                /* protects scan_snapshot */
-        std::shared_ptr<const ScanCovarianceSnapshot> scan_snapshot; /* cached covariance snapshot for scan */
+        std::shared_ptr<const ScanFrameSnapshot> scan_snapshot;      /* published scan frame for the scan thread */
         std::mutex mut_scan_wait;                                    /* Scan wait mutex [controlled by scan_cv] */
         std::condition_variable scan_cv;                             /* Scan condition var, controlled by mut_scan_wait */
 

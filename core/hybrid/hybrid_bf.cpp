@@ -680,7 +680,7 @@ bool beamedge::HybridBeamformer::stop()
 void beamedge::HybridBeamformer::thread_scan()
 {
     beamedge::ScanResult scan_result;
-    std::shared_ptr<const beamedge::ScanCovarianceSnapshot> cov_snapshot;
+    std::shared_ptr<const beamedge::ScanFrameSnapshot> scan_frame;
     std::vector<double> alt, az, _scan_result;
     double wave_velocity = 0.0, power_range = 0.0, alt_min = 0.0;
     bool use_mvdr_dl = true;
@@ -730,7 +730,7 @@ void beamedge::HybridBeamformer::thread_scan()
         }
         last_options_generation = options_generation;
         const bool regenerate = this->scan_options_changed.load();
-        /* Use the covariance snapshot captured by the algorithm thread. */
+        /* Use the scan frame snapshot captured by the algorithm thread. */
         {
             std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
             if (!this->scan_snapshot)
@@ -738,7 +738,7 @@ void beamedge::HybridBeamformer::thread_scan()
                 last_generation = this->scan_generation.load();
                 continue;
             }
-            cov_snapshot = this->scan_snapshot;
+            scan_frame = this->scan_snapshot;
             snapshot_generation = this->scan_generation.load();
         }
         /* Calculate scan power (lock-free, uses the consistent snapshot) */
@@ -756,7 +756,7 @@ void beamedge::HybridBeamformer::thread_scan()
                                                               weighting,
                                                               regenerate,
                                                               true,
-                                                              *cov_snapshot);
+                                                              *scan_frame);
         }
         catch (const std::exception &e)
         {
@@ -1069,6 +1069,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
     /* Scan snapshot throttle: first capture happens immediately. */
     beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / SCAN_MAX_RATE_HZ));
+    std::vector<beamedge::ScanSpectrumSnapshot> pending_scan_spectra;
 #if BEAMEDGE_DEBUG
     int debug_file_group = 0;
 #endif
@@ -1107,18 +1108,23 @@ void beamedge::HybridBeamformer::thread_algorithm()
             /* Step 2: Update covariance matrix */
             const bool scan_active = this->scan_enable.load() &&
                                      (!this->consumer_gate_ || this->consumer_gate_());
-            this->bf->UpdateCovarianceMatrix(scan_active);
-            /* - Publish a covariance snapshot for the scan thread. - */
+            this->bf->UpdateCovarianceMatrix();
+            /* - Snapshot the per-block spectrum and publish scan frames [SCAN_MAX_RATE_HZ] times per sec. - */
             if (scan_active)
             {
-                /* - Publish a covariance snapshot [SCAN_MAX_RATE_HZ] times per sec - */
+                beamedge::ScanSpectrumSnapshot spectrum_snapshot;
+                if (this->bf->SnapshotScanSpectrum(&spectrum_snapshot, this->bf_freq__lo, this->bf_freq__hi))
+                    pending_scan_spectra.push_back(std::move(spectrum_snapshot));
                 if (scan_snapshot_limiter.Allow())
                 {
-                    auto snapshot = std::make_shared<beamedge::ScanCovarianceSnapshot>();
+                    auto frame = std::make_shared<beamedge::ScanFrameSnapshot>();
                     std::lock_guard<std::mutex> snapshot_lock(this->mut_scan_snapshot); /* LOCK */
-                    if (this->bf->SnapshotScanCovariance(snapshot.get(), this->bf_freq__lo, this->bf_freq__hi))
+                    if (!pending_scan_spectra.empty() &&
+                        this->bf->SnapshotScanCovariance(&frame->covariance, this->bf_freq__lo, this->bf_freq__hi))
                     {
-                        this->scan_snapshot = std::move(snapshot);
+                        frame->spectra = std::move(pending_scan_spectra);
+                        pending_scan_spectra.clear();
+                        this->scan_snapshot = std::move(frame);
                         this->scan_generation.fetch_add(1);
                     }
                     else
@@ -1130,6 +1136,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
             }
             else
             {
+                pending_scan_spectra.clear();
                 scan_snapshot_limiter.Reset(); /* Scan off: next enable captures immediately. */
             }
             if (!bypass_beamforming)
