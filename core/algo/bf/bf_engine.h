@@ -110,6 +110,7 @@ namespace beamedge
 
         /** @brief Apply the frame's block spectra to the CBF scan accumulator. */
         void UpdateCbfScanPower(const ScanFrameSnapshot &frame,
+                                int element_count,
                                 int direction_count);
 
         /** @brief Select the scan band bin range [f_lo, f_hi] from the frequency grid. */
@@ -130,18 +131,19 @@ namespace beamedge
         bool is_signal_empty, is_cov_matrix_empty;
         int covariance_update_count = 0; /* Number of UpdateCovarianceMatrix() calls since reset, capped at M (element count); solving is enabled once it reaches M */
         std::mutex mut_scan;
-        Eigen::MatrixXd scan_timedelay;                     /* Size: M x numScans, real time delay T{m, s} = pos{m}.dot(pv{s}) / v, controlled by mut_scan */
-        aligned_vector<Eigen::MatrixXcd> scan_weight_cache; /* Size: numScans x numBands(in-band), scan weight W{f, s}; CBF: tapered and normalized (sum = 1); MVDR-DL: raw steering exp(-j * 2 * pi * f * T), controlled by mut_scan */
-        bool scan_cache_valid;                              /* Scan weight cache valid flag, controlled by mut_scan */
-        bool scan_cache_use_mvdr_dl;                        /* Cache key: whether scan weight cache uses raw MVDR-DL steering, controlled by mut_scan */
-        ScanTaperType scan_cache_taper_type;                /* Cache key: CBF scan taper type, controlled by mut_scan */
-        double scan_cache_taper_sidelobe_db;                /* Cache key: CBF scan taper sidelobe level, controlled by mut_scan */
-        double scan_cache_fs;                               /* Cache key: sampling frequency, controlled by mut_scan */
-        double scan_cache_wave_velocity;                    /* Cache key: wave velocity, controlled by mut_scan */
-        std::vector<double> scan_cache_alt;                 /* Cache key: altitude list, controlled by mut_scan */
-        std::vector<double> scan_cache_az;                  /* Cache key: azimuth list, controlled by mut_scan */
-        Eigen::VectorXd scan_cache_freq_list;               /* Cache key: in-band frequency list, controlled by mut_scan */
-        uint64_t scan_weight_generation = 0;                /* Incremented when scan_weight_cache is rebuilt, controlled by mut_scan */
+        Eigen::MatrixXd scan_timedelay;                         /* Size: M x numScans, real time delay T{m, s} = pos{m}.dot(pv{s}) / v, controlled by mut_scan */
+        aligned_vector<Eigen::MatrixXcd> scan_weight_cache;     /* MVDR-DL raw steering weights W{f}, M x numScans, controlled by mut_scan */
+        aligned_vector<Eigen::MatrixXcf> scan_cbf_weight_cache; /* CBF scan weights W{f}^H, numScans x M, single precision, controlled by mut_scan */
+        bool scan_cache_valid;                                  /* Scan weight cache valid flag, controlled by mut_scan */
+        bool scan_cache_use_mvdr_dl;                            /* Cache key: whether scan weight cache uses raw MVDR-DL steering, controlled by mut_scan */
+        ScanTaperType scan_cache_taper_type;                    /* Cache key: CBF scan taper type, controlled by mut_scan */
+        double scan_cache_taper_sidelobe_db;                    /* Cache key: CBF scan taper sidelobe level, controlled by mut_scan */
+        double scan_cache_fs;                                   /* Cache key: sampling frequency, controlled by mut_scan */
+        double scan_cache_wave_velocity;                        /* Cache key: wave velocity, controlled by mut_scan */
+        std::vector<double> scan_cache_alt;                     /* Cache key: altitude list, controlled by mut_scan */
+        std::vector<double> scan_cache_az;                      /* Cache key: azimuth list, controlled by mut_scan */
+        Eigen::VectorXd scan_cache_freq_list;                   /* Cache key: in-band frequency list, controlled by mut_scan */
+        uint64_t scan_weight_generation = 0;                    /* Incremented when the scan weight cache is rebuilt, controlled by mut_scan */
 
         uint64_t covariance_update_epoch = 0;                    /* Incremented after every UpdateCovarianceMatrix(), algorithm thread only */
         uint64_t covariance_state_generation = 0;                /* Incremented on covariance reset / fitting parameter change, algorithm thread only */
@@ -165,8 +167,8 @@ namespace beamedge
         aligned_vector<Eigen::MatrixXcd> mean_cov_matrix;        /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         aligned_vector<Eigen::MatrixXcd> estimate_cov_matrix;    /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         std::vector<Eigen::MatrixXcd> covariance_update_scratch; /* Size: n_chunks, one M x M scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
-        std::vector<Eigen::MatrixXcd> scan_projection_scratch;   /* Size: n_chunks, one direction_count x 3 projection scratch per chunk (scan thread only) */
-        std::vector<Eigen::RowVectorXd> scan_power_scratch;      /* Size: n_chunks, one direction_count power contribution scratch per chunk (scan thread only) */
+        std::vector<Eigen::MatrixXcf> scan_projection_scratch;   /* Size: n_chunks, direction_count x (3 * batch size) projection scratch (scan thread only) */
+        std::vector<Eigen::MatrixXcf> scan_x_scratch;            /* Size: n_chunks, element_count x (3 * batch size) spectrum scratch (scan thread only) */
 
         std::vector<Eigen::RowVectorXd> scan_partial_power;                                 /* Reused per-chunk partial sums (ScanForPositionPower), scan thread only */
         Eigen::RowVectorXd scan_total_power;                                                /* Reused total power accumulator (ScanForPositionPower), scan thread only */
