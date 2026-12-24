@@ -23,11 +23,14 @@ scripts/
 │   └── create_run_dir.sh       # generate the beamedge/ runtime directory
 ├── runtime/                    # scripts tree copied to beamedge/scripts/
 │   ├── runtime/run_server.sh
+│   ├── runtime/run_updater.sh
 │   ├── setup/
 │   │   ├── setup_all.sh
 │   │   ├── net_config.sh
 │   │   ├── setup_dhcp.sh
-│   │   └── install_server_service.sh
+│   │   ├── install_server_service.sh
+│   │   ├── beamedge-server.service.template
+│   │   └── beamedge-updater.service.template
 │   ├── debug/mount_xdma.sh
 │   └── update/apply_update.sh
 ├── package_release.sh          # build the release tarball
@@ -231,6 +234,7 @@ requests and dispatches
 precheckin
 precheckin --package
 precheckin --skip-test
+precheckin --skip-all
 precheckin --docs-only
 precheckin --skip-test --package
 ```
@@ -240,8 +244,10 @@ no package artifact is produced. `--package` additionally stages `beamedge/`,
 creates `dist/BeamEdge-Server-<version>-aarch64.tar.gz` and `SHA256SUMS.txt`, and
 uploads them as workflow artifacts.
 
-`--skip-test` is passed to the workflow as `skip_test` and has no
-effect; it is reserved for future use.
+`--skip-test` skips the host runtime smoke tests (core utility tests, updater
+build/`--help`, network tests and update-tool tests) while still building the
+cross-compiled targets. `--skip-all` skips build, tests and packaging and only
+posts the Pre-checkin status/check result.
 
 `--docs-only` skips the build. It checks the diff against `origin/main` and
 passes only when every changed path is under `docs/` or is the root `VERSION`
@@ -270,8 +276,9 @@ bash ./precheckin.sh --push
 # Also create and upload the release tarball
 bash ./precheckin.sh --package
 
-# Reserved options are accepted
-bash ./precheckin.sh --skip-test --docs-only
+# Skip runtime tests / status-only check
+bash ./precheckin.sh --skip-test
+bash ./precheckin.sh --skip-all
 ```
 
 The workflow uses the same toolchain action and `scripts/package_release.sh`

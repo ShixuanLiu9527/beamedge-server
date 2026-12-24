@@ -46,6 +46,9 @@ namespace beamedge
 
             void DoAccept();
             void HandleConnection(Tcp::socket socket);
+            bool HandleControlRequest(Tcp::socket &socket,
+                                      const net::FrameHeader &header,
+                                      const std::vector<uint8_t> &payload);
             bool ReadExact(Tcp::socket &socket, uint8_t *data, size_t length);
             bool ReadFrame(Tcp::socket &socket, net::FrameHeader *header, std::vector<uint8_t> *payload);
             bool WriteJson(Tcp::socket &socket,

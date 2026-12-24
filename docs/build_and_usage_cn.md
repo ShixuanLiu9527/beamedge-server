@@ -75,7 +75,8 @@ sudo bash ./scripts/prepare/create_run_dir.sh
 
 ```text
 beamedge/
-├── server                    # 服务器
+├── server                    # 波束形成/控制服务器
+├── beamedge-updater          # 独立升级服务 (端口 8081)
 ├── version.json              # 发布版本, 架构, 内核 vermagic
 ├── xdma.ko                   # XDMA 驱动
 ├── configs/                  # JSON 配置
@@ -86,13 +87,15 @@ beamedge/
 ├── model/                    # 推理模型目录
 └── scripts/
     ├── runtime/
-    │   └── run_server.sh     # 启动脚本
+    │   ├── run_server.sh     # 服务器启动脚本
+    │   └── run_updater.sh    # 升级服务启动脚本
     ├── setup/
     │   ├── setup_all.sh      # 一键配置静态 IP + DHCP + 开机服务
     │   ├── net_config.sh     # 静态 IP 配置
     │   ├── setup_dhcp.sh     # dnsmasq DHCP 配置
-    │   ├── install_server_service.sh # 服务器开机服务安装
-    │   └── beamedge-server.service.template # systemd 服务单元模板
+    │   ├── install_server_service.sh # 服务器与升级服务安装
+    │   ├── beamedge-server.service.template # 服务器 systemd 服务模板
+    │   └── beamedge-updater.service.template # 升级服务 systemd 服务模板
     ├── debug/
     │   └── mount_xdma.sh     # XDMA 驱动挂载(调试用)
     └── update/
@@ -138,7 +141,7 @@ sudo bash ./scripts/setup/net_config.sh
 sudo bash ./scripts/setup/setup_all.sh
 ```
 
-它会依次完成: 设置板子静态 IP(默认 `192.168.50.10/24`)→ 配置并启动 dnsmasq DHCP → 安装并启动 `beamedge-server.service`.
+它会依次完成: 设置板子静态 IP(默认 `192.168.50.10/24`)→ 配置并启动 dnsmasq DHCP → 安装并启动 `beamedge-server.service` 和 `beamedge-updater.service`.
 
 常用选项:
 
@@ -171,7 +174,8 @@ sudo bash ./scripts/setup/install_server_service.sh "$(pwd)" --start
 
 - `/etc/beamedge-dhcp.conf`: DHCP 配置;
 - `/etc/systemd/system/beamedge-dhcp.service`: DHCP 开机服务;
-- `/etc/systemd/system/beamedge-server.service`: 服务器开机服务.
+- `/etc/systemd/system/beamedge-server.service`: 服务器开机服务;
+- `/etc/systemd/system/beamedge-updater.service`: 独立升级服务.
 
 DHCP 配置特点:
 
@@ -192,6 +196,7 @@ Windows 侧:
 ip -4 addr show eth0
 systemctl status beamedge-dhcp.service
 systemctl status beamedge-server.service
+systemctl status beamedge-updater.service
 ss -lunp | grep ':67'
 ss -ltnp | grep ':8080'
 ```

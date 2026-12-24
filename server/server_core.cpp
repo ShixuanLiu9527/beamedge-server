@@ -102,7 +102,8 @@ namespace
             }
             if (text.empty() ||
                 !std::all_of(text.begin(), text.end(),
-                             [](unsigned char c) { return std::isdigit(c) != 0; }))
+                             [](unsigned char c)
+                             { return std::isdigit(c) != 0; }))
                 return false;
             try
             {
@@ -468,8 +469,8 @@ beamedge::net::ControlResult beamedge::ServerCore::SetFirConfig(const nlohmann::
         maximum_length = this->beamformer_.FIRMaximumLength();
     }
     if (!beamedge::FIRCalculator::IsValidLength(static_cast<uint32_t>(length),
-                                             minimum_length,
-                                             maximum_length))
+                                                minimum_length,
+                                                maximum_length))
         return Error(net::ControlError::INVALID_PARAMS,
                      "invalid fir length: must be a power of two within [minimum-length, FIR_MAX_LEN]");
 
@@ -529,8 +530,6 @@ beamedge::net::ControlResult beamedge::ServerCore::ModelUpdateBegin(const nlohma
         return Error(net::ControlError::INVALID_PARAMS, "invalid sha256");
     if (size > 256ULL * 1024ULL * 1024ULL)
         return Error(net::ControlError::INVALID_PARAMS, "model too large");
-    if (this->update_manager_ && this->update_manager_->IsActive())
-        return Error(net::ControlError::UPDATING, "server update in progress");
     if (this->model_path_.empty())
         this->LoadModelPath();
     if (this->model_path_.empty())
@@ -602,9 +601,9 @@ beamedge::net::ControlResult beamedge::ServerCore::ModelUpdateAbort(const nlohma
 }
 
 bool beamedge::ServerCore::HandleBinaryData(uint16_t type,
-                                          const uint8_t *data,
-                                          size_t length,
-                                          std::string *error)
+                                            const uint8_t *data,
+                                            size_t length,
+                                            std::string *error)
 {
     if (type != static_cast<uint16_t>(net::MessageType::MODEL_DATA))
     {
@@ -649,8 +648,6 @@ void beamedge::ServerCore::InitSystemConfigFiles(const beamedge::SystemConfigFil
         this->inference_config_path_ = config.inference_model_config_json;
         this->LoadServerVersion();
         this->LoadModelPath();
-        this->update_manager_ = std::make_shared<update::UpdateManager>(
-            ".", this->server_config_.update_token, this->server_config_.update_port, this->server_version_);
         {
             std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
             config_result &= this->beamformer_.InitHybridBeamformer(config.fpga_config_json,
@@ -794,27 +791,6 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
 {
     using beamedge::net::ControlError;
 
-    const bool update_active = this->update_manager_ && this->update_manager_->IsActive();
-    if (update_active)
-    {
-        const bool allowed = (cmd == "ack" || cmd == "get_status" || cmd == "update_status" ||
-                              cmd == "update_cancel" || cmd == "get_array_config");
-        if (!allowed)
-            return Error(ControlError::UPDATING, "update in progress");
-    }
-
-    if (cmd == "update_status")
-    {
-        auto result = Ok();
-        if (this->update_manager_)
-            result.params = this->update_manager_->StatusJson();
-        else
-        {
-            result.params["state"] = "idle";
-            result.params["current_version"] = this->server_version_;
-        }
-        return result;
-    }
     if (cmd == "get_array_config")
         return this->GetArrayConfig();
     if (cmd == "set_array_config")
@@ -827,112 +803,6 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         return this->ModelUpdateEnd(params);
     if (cmd == "model_update_abort")
         return this->ModelUpdateAbort(params);
-    if (cmd == "update_prepare")
-    {
-        if (!this->CheckUpdateToken(params))
-            return Error(ControlError::UNAUTHORIZED, "invalid update token");
-        if (!this->update_manager_)
-            return Error(ControlError::NOT_READY, "update manager unavailable");
-        bool force = false;
-        if (params.contains("force"))
-        {
-            if (params["force"].is_boolean())
-                force = params["force"].get<bool>();
-            else if (params["force"].is_string())
-            {
-                const std::string value = params["force"].get<std::string>();
-                if (value == "1" || value == "true")
-                    force = true;
-                else if (value != "0" && value != "false")
-                    return Error(ControlError::INVALID_PARAMS, "invalid force");
-            }
-            else
-                return Error(ControlError::INVALID_PARAMS, "invalid force");
-        }
-        {
-            std::lock_guard<std::mutex> lock(this->mut_model_);
-            if (this->model_upload_active_)
-                return Error(ControlError::BUSY, "model update in progress");
-        }
-        const bool resume_beamformer = this->resume_beamformer_on_cancel_.load();
-        this->resume_beamformer_on_cancel_.store(false);
-        bool was_running = false;
-        try
-        {
-            std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-            was_running = this->beamformer_.isRun();
-            if (!this->beamformer_.stop())
-                return Error(ControlError::INTERNAL, "failed to stop beamformer");
-        }
-        catch (const std::exception &e)
-        {
-            return Error(ControlError::INTERNAL, std::string("failed to stop beamformer: ") + e.what());
-        }
-        const bool should_resume = resume_beamformer || was_running;
-        std::string error;
-        if (!this->update_manager_->Prepare(params["token"].get<std::string>(), force, &error))
-        {
-            if (should_resume)
-            {
-                HybridBeamformerConfig config;
-                {
-                    std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
-                    config = this->bf_config_;
-                }
-                try
-                {
-                    std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-                    this->beamformer_.run(config);
-                }
-                catch (...)
-                {
-                }
-            }
-            return Error(ControlError::INTERNAL, error);
-        }
-        this->resume_beamformer_on_cancel_.store(should_resume);
-        auto result = Ok();
-        result.params["update_port"] = std::to_string(this->server_config_.update_port);
-        result.params["current_version"] = this->server_version_;
-        result.params["max_chunk_bytes"] = std::to_string(update::UpdateManager::CHUNK_SIZE);
-        return result;
-    }
-    if (cmd == "update_cancel")
-    {
-        if (!this->CheckUpdateToken(params))
-            return Error(ControlError::UNAUTHORIZED, "invalid update token");
-        if (!this->update_manager_)
-            return Error(ControlError::NOT_READY, "update manager unavailable");
-        std::string error;
-        if (!this->update_manager_->Cancel(params["token"].get<std::string>(), &error))
-            return Error(error == "unauthorized" ? ControlError::UNAUTHORIZED : ControlError::UPDATING, error);
-        const bool was_running = this->resume_beamformer_on_cancel_.exchange(false);
-        if (was_running)
-        {
-            HybridBeamformerConfig config;
-            {
-                std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
-                config = this->bf_config_;
-            }
-            try
-            {
-                std::string info;
-                std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-                if (!this->beamformer_.CheckConfigValid(config, &info))
-                    return Error(ControlError::INVALID_PARAMS, "update cancelled but beamformer config invalid: " + info);
-                if (!this->beamformer_.run(config))
-                    return Error(ControlError::NOT_READY, "update cancelled but failed to restart beamformer");
-            }
-            catch (const std::exception &e)
-            {
-                return Error(ControlError::INTERNAL, std::string("update cancelled but failed to restart beamformer: ") + e.what());
-            }
-        }
-        auto result = Ok();
-        result.params["state"] = "idle";
-        return result;
-    }
-
     if (cmd == "ack")
     {
         auto result = Ok();
@@ -1334,8 +1204,6 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         result.params["data_client"] = (this->publisher_ && this->publisher_->HasSession()) ? "1" : "0";
         result.params["protocol_version"] = "1";
         result.params["server_version"] = this->server_version_;
-        if (this->update_manager_)
-            result.params["update_state"] = this->update_manager_->StatusJson()["state"];
         return result;
     }
     return Error(ControlError::UNKNOWN_COMMAND, "unknown command");

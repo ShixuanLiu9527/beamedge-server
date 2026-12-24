@@ -101,6 +101,26 @@ if(NOT MSVC)
     target_compile_options(beamedge_net PRIVATE -Wall -Wextra)
 endif()
 
+# Standalone update service: owns port 8081 upload protocol and update state,
+# independent from the beamforming server process.
+add_executable(beamedge_updater
+    server/update/updater_main.cpp
+    server/update/update_manager.cpp
+    server/update/update_server.cpp
+    server/update/sha256.cpp)
+set_target_properties(beamedge_updater PROPERTIES OUTPUT_NAME "beamedge-updater")
+target_include_directories(beamedge_updater PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${BEAMEDGE_THIRD_PARTY_INCLUDES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/asio/include)
+target_compile_definitions(beamedge_updater PRIVATE ASIO_STANDALONE)
+target_compile_features(beamedge_updater PRIVATE cxx_std_17)
+target_link_libraries(beamedge_updater PRIVATE beamedge_net Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(beamedge_updater PRIVATE -Wall -Wextra)
+endif()
+
 option(BEAMEDGE_BUILD_NET_TOOLS "Build the Asio mock server and network tests" ON)
 if(BEAMEDGE_BUILD_NET_TOOLS)
     add_executable(beamedge_mock_server server/test/mock_server.cpp)
@@ -121,6 +141,7 @@ endif()
 file(GLOB_RECURSE SERVER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/server/*.cpp")
 list(FILTER SERVER_SRC EXCLUDE REGEX "/net/")
 list(FILTER SERVER_SRC EXCLUDE REGEX "/test/")
+list(FILTER SERVER_SRC EXCLUDE REGEX "/update/(updater_main|update_manager|update_server)[.]cpp$")
 
 add_executable(server main.cpp ${SERVER_SRC})
 target_link_libraries(server PRIVATE beamedge_core beamedge_net)

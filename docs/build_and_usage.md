@@ -75,7 +75,8 @@ This script generates the `beamedge/` directory at the repository root (next to 
 
 ```text
 beamedge/
-├── server                    # Server
+├── server                    # Beamforming/control server
+├── beamedge-updater          # Standalone update service (port 8081)
 ├── version.json              # Release version, arch, kernel_vermagic
 ├── xdma.ko                   # XDMA driver
 ├── configs/                  # JSON configuration files
@@ -86,13 +87,15 @@ beamedge/
 ├── model/                    # Inference model directory
 └── scripts/
     ├── runtime/
-    │   └── run_server.sh     # Startup script
+    │   ├── run_server.sh     # Server startup script
+    │   └── run_updater.sh    # Updater startup script
     ├── setup/
     │   ├── setup_all.sh      # One-key setup: static IP + DHCP + boot services
     │   ├── net_config.sh     # Static IP configuration
     │   ├── setup_dhcp.sh     # dnsmasq DHCP configuration
-    │   ├── install_server_service.sh # Server boot service installation
-    │   └── beamedge-server.service.template # systemd service unit template
+    │   ├── install_server_service.sh # Server + updater service installation
+    │   ├── beamedge-server.service.template # Server systemd service template
+    │   └── beamedge-updater.service.template # Updater systemd service template
     ├── debug/
     │   └── mount_xdma.sh     # XDMA driver mount (for debugging)
     └── update/
@@ -138,7 +141,7 @@ Applicable conditions:
 sudo bash ./scripts/setup/setup_all.sh
 ```
 
-It performs the following in order: set the board's static IP (default `192.168.50.10/24`) → configure and start dnsmasq DHCP → install and start `beamedge-server.service`.
+It performs the following in order: set the board's static IP (default `192.168.50.10/24`) → configure and start dnsmasq DHCP → install and start `beamedge-server.service` and `beamedge-updater.service`.
 
 Common options:
 
@@ -171,7 +174,8 @@ The scripts generate:
 
 - `/etc/beamedge-dhcp.conf`: DHCP configuration;
 - `/etc/systemd/system/beamedge-dhcp.service`: DHCP boot service;
-- `/etc/systemd/system/beamedge-server.service`: server boot service.
+- `/etc/systemd/system/beamedge-server.service`: server boot service;
+- `/etc/systemd/system/beamedge-updater.service`: standalone update service.
 
 DHCP configuration characteristics:
 
@@ -192,6 +196,7 @@ Verification:
 ip -4 addr show eth0
 systemctl status beamedge-dhcp.service
 systemctl status beamedge-server.service
+systemctl status beamedge-updater.service
 ss -lunp | grep ':67'
 ss -ltnp | grep ':8080'
 ```

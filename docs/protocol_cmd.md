@@ -5,7 +5,7 @@
 <b>English</b> &nbsp;|&nbsp; <a href="./protocol_cmd_cn.md">简体中文</a>
 
 > Protocol version: 1
-> Transport: TCP, control port 8080 + update port 8081, little-endian
+> Transport: TCP, control port 8080 + updater port 8081, little-endian
 > Implementation: `server/net/` (Asio 1.30.2, Standalone)
 > Related: [Update Flow](update_flow.md), [ADC Voltage to SPL](adc_voltage_to_spl.md)
 
@@ -16,7 +16,7 @@
 - Control port (`8080`): the client sends `CONTROL_REQUEST` frames and optional `MODEL_DATA` frames; the server sends `CONTROL_RESPONSE` frames and pushes `BF_DATA`, `SCAN_DATA` and `INFERENCE_DATA` frames.
 - Only one control client is maintained at a time; an incoming connection replaces the active one.
 - Control responses have transmission priority over queued data frames. A single writer serializes all output, so frames never interleave.
-- Update port (`8081`): the client uploads a release package to the server using `UPDATE_*` frames. It is separate from the control connection and uses the same 40-byte frame header.
+- Updater port (`8081`): handled by the standalone `beamedge-updater` process. It accepts update control requests (`update_prepare`, `update_cancel`, `update_status`) as `CONTROL_REQUEST`/`CONTROL_RESPONSE` frames and release package uploads as `UPDATE_*` frames. It uses the same 40-byte frame header.
 - All multi-byte integer fields are little-endian. The JSON payload is UTF-8.
 
 ## 2. Frame Format
@@ -48,8 +48,8 @@ Decoding rules:
 
 | Value | Type | Port | Direction | Payload | Reference |
 | ---: | :--- | :--- | :--- | :--- | :--- |
-| `0x0001` | `CONTROL_REQUEST` | `8080` | client → server | JSON control request | section 4 |
-| `0x0002` | `CONTROL_RESPONSE` | `8080` | server → client | JSON control response | section 4 |
+| `0x0001` | `CONTROL_REQUEST` | `8080`, `8081` | client → server | JSON control request (`8081`: update commands only) | section 4, 11 |
+| `0x0002` | `CONTROL_RESPONSE` | `8080`, `8081` | server → client | JSON control response | section 4, 11 |
 | `0x0003` | `BF_DATA` | `8080` | server → client | 32-byte data header + samples | section 5 |
 | `0x0004` | `SCAN_DATA` | `8080` | server → client | 32-byte data header + scan values | section 6 |
 | `0x0005` | `INFERENCE_DATA` | `8080` | server → client | 32-byte data header + Q31 tensor | section 7 |
@@ -63,9 +63,9 @@ Decoding rules:
 
 Direction and port rules:
 
-- The control port accepts only `CONTROL_REQUEST` and `MODEL_DATA` from the client.
-- The update port accepts `UPDATE_HELLO` first, followed by `UPDATE_CHUNK` and `UPDATE_FINISH`.
-- `MODEL_DATA` is accepted only on the control port; `UPDATE_*` messages are used only on the update port.
+- The control port accepts only `CONTROL_REQUEST` and `MODEL_DATA` from the client; server update commands are not handled on port 8080.
+- The updater port accepts one `CONTROL_REQUEST` (update command) or an upload session starting with `UPDATE_HELLO`, followed by `UPDATE_CHUNK` and `UPDATE_FINISH`.
+- `MODEL_DATA` is accepted only on the control port; `UPDATE_*` messages are used only on port 8081.
 
 ## 4. Control Protocol
 
@@ -125,24 +125,22 @@ Envelope rules:
 | `5` | `BUSY` | control worker queue full, model upload already active, or conflicting operation |
 | `6` | `INTERNAL` | internal error such as hardware stop/redirect failure, file I/O error, or invalid config file |
 | `7` | `UNAUTHORIZED` | missing or invalid update token |
-| `8` | `UPDATING` | a server update is active, or `update_cancel` was called while applying |
+| `8` | `UPDATING` | an update is already applying, or cancellation conflicts with the applying state |
 
 ### 4.4 Authentication and Update-State Rules
 
 Update token:
 
 - `configs/server_config.json` contains `update-token` and `update-port`.
-- Commands requiring `params.token`: `update_prepare`, `update_cancel`, `model_update_begin`, `model_update_end`, `model_update_abort`.
+- Commands requiring `params.token`: `update_prepare` and `update_cancel` on the updater port (`8081`), and `model_update_begin`, `model_update_end`, `model_update_abort` on the control port (`8080`).
 - A missing or mismatched token returns error `7`.
-- An empty `update-token` disables the update listener on port `8081` and causes all token checks to fail.
+- `configs/server_config.json` provides `update-token` and `update-port` to the standalone updater. The updater starts only when `update-port > 0` and `update-token` is non-empty.
 
-Active server update:
+Update state:
 
 - The update state is one of `idle`, `prepared`, `receiving`, `verifying`, `applying`, `success`, `failed`, `rolled_back`.
-- While the state is `prepared`, `receiving`, `verifying` or `applying`, the control port accepts only `ack`, `get_status`, `update_status`, `update_cancel` and `get_array_config`. All other commands return error `8`.
-- `ping` is handled on the network thread before command dispatch and continues to work while an update is active.
-- While a model upload is active, `update_prepare` returns error `5`; while a server update is active, model update commands return error `8`.
-- `update_cancel` is allowed during active update states except `applying`, where it returns error `8`.
+- Update state is managed by the standalone updater service and exposed only by `update_status` on port `8081`; the control port `8080` does not gate commands on update state.
+- `update_cancel` is allowed during active upload/verify states except `applying`, where it returns error `8`.
 
 ### 4.5 Command Summary
 
@@ -165,9 +163,6 @@ Active server update:
 | `get_array_config` | `{}` | return the saved `array_config.json` as `params.array_config` |
 | `set_array_config` | `{"array_config":{...}}` | validate and persist `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | validate and persist the FIR length in `configs/fir_config.json` |
-| `update_prepare` | `{"token":"..."}` | stop signal processing and prepare a server update |
-| `update_cancel` | `{"token":"..."}` | cancel a pending server update |
-| `update_status` | `{}` | return server update state and metadata |
 | `model_update_begin` | `{"token":"...","size":"...","sha256":"..."}` | start a model file upload |
 | `model_update_end` | `{"token":"..."}` | verify and replace the model file |
 | `model_update_abort` | `{"token":"..."}` | cancel the model upload and remove the temporary file |
@@ -257,7 +252,6 @@ Response `params`:
 | `data_client` | `"1"` while a data client session is attached, otherwise `"0"` |
 | `protocol_version` | `"1"` |
 | `server_version` | `version` from `./version.json` |
-| `update_state` | current update state (section 11.5) |
 
 Errors: none normally.
 
@@ -451,55 +445,9 @@ Response `params`:
 
 The length must be a power of two within `[fir_min_length, fir_max_length]` reported by `ack.params.limits`. With the default hardware and config, valid values are `16, 32, 64, 128, 256, 512`. The server updates only `length`, preserves the other fields and atomically writes `configs/fir_config.json` without restarting the beamformer. The same power-of-two rule is enforced when the server loads `fir_config.json` at startup. Errors: `3` invalid/missing length or not a power of two/out of range; `4` config path missing or unreadable; `6` invalid config JSON or file write/replace failure; `8` server update active.
 
-#### 4.6.5 Update and Model Update Commands
+#### 4.6.5 Model Update Commands
 
-##### `update_prepare`
-
-| Parameter | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `token` | string | yes | update token from `configs/server_config.json` |
-| `force` | string or boolean | no | `"1"`/`true` skips the hardware-config equality check and replaces `configs/hardware/fpga_config.json` during apply; default false |
-
-Response `params`:
-
-| Field | Type | Description |
-| :--- | :--- | :--- |
-| `update_port` | string | update listener port (`update-port`) |
-| `current_version` | string | installed server version |
-| `max_chunk_bytes` | string | suggested chunk size (`"1048576"`, 1 MiB) |
-
-Stops the beamformer and all signal processing, resets hardware, clears staging files and sets the update state to `prepared`. The update port must then be used for upload. With `force` enabled, package verification skips only the installed-vs-package `configs/hardware/fpga_config.json` equality check; SHA-256, archive safety, version metadata, architecture and kernel vermagic checks apply, and the package hardware config is installed during apply. Errors: `3` invalid force value; `4` update manager unavailable; `5` model upload in progress; `6` beamformer stop or state write failed; `7` invalid token; `8` another server update is active.
-
-##### `update_cancel`
-
-| Parameter | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `token` | string | yes | update token |
-
-Response `params`:
-
-| Field | Value |
-| :--- | :--- |
-| `state` | `"idle"` |
-
-Cancels a pending update, closes any upload file and removes staged package files. If the beamformer was running when `update_prepare` was called, a successful cancel restarts it with the current configuration. Not allowed while state is `applying` (error `8`). Errors: `4` update manager unavailable; `7` invalid token; `8` update is applying or cancel failed; `3`/`4`/`6` if cancelling succeeded but the beamformer restart failed.
-
-##### `update_status`
-
-Request `params`: none (`{}`).
-
-Response `params`:
-
-| Field | Description |
-| :--- | :--- |
-| `state` | `idle`, `prepared`, `receiving`, `verifying`, `applying`, `success`, `failed` or `rolled_back` |
-| `from_version` | source version recorded in the update state |
-| `to_version` | target version recorded for the update; may be empty before detection |
-| `message` | last status or error message |
-| `updated_at` | UTC timestamp of the last state change (`YYYY-MM-DDTHH:MM:SSZ`) |
-| `current_version` | running server version |
-
-Allowed while a server update is active. State is persisted in `beamedge/update_state.json`. Errors: none normally.
+Server update commands (`update_prepare`, `update_cancel`, `update_status`) moved to port `8081`; see section 11.3.
 
 ##### `model_update_begin`
 
@@ -658,13 +606,25 @@ The mock server supports the core control commands and synthetic BF/scan data, d
 
 ### 11.1 Port and Connection Setup
 
-- The update listener binds `0.0.0.0:<update-port>` (default `8081`, configured by `update-port` in `configs/server_config.json`).
-- The listener starts only when `update-port > 0` and `update-token` is non-empty.
+- The standalone `beamedge-updater` process listens on `0.0.0.0:<update-port>` (default `8081`, configured by `update-port` in `configs/server_config.json`), independently from the `server` process.
+- The listener requires `update-port > 0` and a non-empty `update-token`.
 - Update frames use the same 40-byte frame format as section 2. The maximum inbound frame payload on this port is the protocol maximum `8388608` bytes.
-- One upload connection is processed at a time.
-- Before uploading, the client must call `update_prepare` on the control port (`8080`) with the static token. This stops all signal processing and sets the update state to `prepared`.
+- One connection is processed at a time: a single `CONTROL_REQUEST` for an update command, or an upload session beginning with `UPDATE_HELLO`.
+- Update control commands use the standard control envelope (section 4.1) on port `8081`; `CONTROL_RESPONSE` echoes the request `request_id`. Port `8080` does not handle server update commands.
 
 ### 11.2 Messages
+
+Update control commands on port `8081`:
+
+| Command | params | Response params |
+| :--- | :--- | :--- |
+| `update_prepare` | `{"token":"...","force":"0"\|"1"}` | `update_port`, `current_version`, `max_chunk_bytes` |
+| `update_cancel` | `{"token":"..."}` | `state: "idle"` |
+| `update_status` | `{}` | `state`, `from_version`, `to_version`, `message`, `updated_at`, `current_version` |
+
+`update_prepare` validates the token, clears staged upload files and sets the update state to `prepared`. It does not stop the beamformer; the apply step stops and restarts both services. With `force` enabled, package verification skips only the installed-vs-package `configs/hardware/fpga_config.json` equality check; SHA-256, archive safety, version metadata, architecture and kernel vermagic checks still apply, and the package hardware config is installed during apply. Error codes follow section 4.3: `3` invalid force/params, `6` state write failure, `7` invalid token, `8` update applying.
+
+Upload frames on port `8081`:
 
 | Value | Message | Direction | Payload |
 | ---: | :--- | :--- | :--- |
@@ -679,7 +639,7 @@ Numeric fields inside update JSON messages are decimal strings. Unlike control r
 
 ### 11.3 Upload Sequence and Error Responses
 
-1. Connect to the update port and send `UPDATE_HELLO` as the first frame.
+1. Send `CONTROL_REQUEST` `update_prepare` to port `8081` with the static token. Then connect (another connection) to the update port and send `UPDATE_HELLO` as the first frame.
    - `token`: required static token.
    - `size`: required package size in bytes; `1 <= size <= 67108864` (64 MiB).
    - `sha256`: required 64 hexadecimal characters; case-insensitive input is normalized to lowercase.
@@ -698,7 +658,7 @@ Numeric fields inside update JSON messages are decimal strings. Unlike control r
    - Failure response: `UPDATE_RESULT` with `ok:false`, `state:"failed"`, `error:"verify_failed"` and `info` detail. This includes received size mismatch and verification failure.
    - Success response: `UPDATE_RESULT` with `ok:true`, `state:"applying"` and `info` (verification output). The server then closes the update connection and launches the updater.
 5. Unexpected frame handling:
-   - If the first frame is not `UPDATE_HELLO`, the server sends `UPDATE_RESULT` with `ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_HELLO"` and closes the connection.
+   - If the first frame is neither `CONTROL_REQUEST` nor `UPDATE_HELLO`, the server sends `UPDATE_RESULT` with `ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_HELLO"` and closes the connection.
    - After a valid hello, a frame other than `UPDATE_CHUNK` or `UPDATE_FINISH` produces `UPDATE_RESULT` with `ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_CHUNK or UPDATE_FINISH"` and closes the connection.
 
 Staging files on the board:
@@ -719,30 +679,32 @@ bash ./scripts/update/apply_update.sh --verify \
 Verification checks:
 
 - SHA-256 of the received tarball matches the `sha256` from `UPDATE_HELLO`.
-- Every archive entry is under `beamedge/`, contains no `..` path escape, and includes `beamedge/server`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and `beamedge/rknpu2/`.
+- Every archive entry is under `beamedge/`, contains no `..` path escape, and includes `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and `beamedge/rknpu2/`.
 - `beamedge/version.json` is valid JSON with a parseable `version`, `arch` equal to `aarch64`, and `kernel_vermagic`.
 - `kernel_vermagic` matches the installed value when known (installed `version.json`, or extracted from installed `xdma.ko`).
 - Only `configs/hardware/fpga_config.json` is compared with the installed file. Both files are parsed as JSON and compared by key/value semantics; whitespace, newlines, indentation, formatting and object key order are ignored. The file is the only hardware-linked config; all other config files are not checked and are not replaced, except that `configs/array_config.json` is partially updated during apply: the package `beam_forming_array.format` and `beam_forming_array.info` sections are replaced while the installed `beam_forming_array.array` geometry is preserved. The package array config must contain valid `beam_forming_array.format`, `info` and `array` sections, and an installed array config (when present) must contain `beam_forming_array.array`. A missing, invalid or different `fpga_config.json` rejects both upgrades and downgrades unless `update_prepare` was called with `force`; in force mode the package config is validated as JSON and is installed during apply.
 
-On success the server launches the independent updater (`beamedge/scripts/update/apply_update.sh --apply`) detached, returns `UPDATE_RESULT {"ok":true,"state":"applying",...}`, and closes the update connection. When the server runs under systemd, the updater is started as a separate transient systemd unit so it survives stopping `beamedge-server.service`; manual starts use `setsid` or `nohup`. The updater:
+On success the updater process launches the independent apply helper (`beamedge/scripts/update/apply_update.sh --apply`) as a transient systemd unit (manual starts use `setsid`/`nohup`) so it survives stopping both `beamedge-server.service` and `beamedge-updater.service`, returns `UPDATE_RESULT {"ok":true,"state":"applying",...}`, and closes the connection. The apply helper:
 
-- Re-verifies the package and holds `.update/lock`.
-- Uses systemd mode when `beamedge-server.service` is active; otherwise uses manual mode with `/run/beamedge.pid` or a matching `server --server-config` process and restarts via `scripts/runtime/run_server.sh`.
-- Backs up the current `beamedge/server`, `beamedge/version.json`, `configs/array_config.json`, the updater files `scripts/update/apply_update.sh` and `scripts/update/beamedge-update-tool`, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` and `rknpu2/` (and `configs/hardware/fpga_config.json` in force mode) into a timestamped `.update/backup-<timestamp>-<from_version>.bak/` directory; in systemd mode, if the rendered service unit template differs from `/etc/systemd/system/beamedge-server.service`, also backs up the installed unit there. Stops the server, atomically replaces the files and directories (including the merged `configs/array_config.json` with package `format`/`info` and installed `array` geometry); if the service unit needs refreshing, atomically replaces it and runs `systemctl daemon-reload` (identical units are skipped, `systemctl enable/disable` is not run and drop-ins are not modified); then starts the server and waits up to 20 seconds for a health check (service/PID alive and control port accepting TCP connections). After a successful update only the two most recent `.bak` backup directories under `.update/` are kept.
-- In force mode, if the Xilinx PCIe device is not enumerated, attempts `/sys/bus/pci/rescan` before starting the server. If PCIe cannot be enumerated or the health check fails, records the forced update as applied and reboots when `beamedge-server.service` is enabled; the updated server starts after reboot.
-- Rolls back to the backed-up files and service unit (reloading systemd) and restarts the backed-up version if replacement or health check fails in normal mode.
+- Re-verifies the package and holds `.update/lock`, including validating the new updater binary (`--help`) and both service templates.
+- Uses systemd mode when either `beamedge-server.service` or `beamedge-updater.service` is active; otherwise uses manual mode with `/run/beamedge.pid` and `/run/beamedge-updater.pid` and restarts via `scripts/runtime/run_server.sh` / `scripts/runtime/run_updater.sh`.
+- Backs up the current `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), runtime scripts (`run_server.sh`, `run_updater.sh`), `xdma.ko`, `fftw3/`, `rknpu2/`, and changed service units (and `configs/hardware/fpga_config.json` in force mode) into `.update/backup-<timestamp>-<from_version>.bak/`.
+- Stops server and updater, atomically replaces both binaries, scripts, runtime files, configs and service units, runs `systemctl daemon-reload`, enables the updater service, then starts updater and server.
+- Waits up to 30 seconds for both services/PIDs alive and both control and update ports accepting TCP connections, then requires both main PIDs to remain unchanged and healthy for a stability window (default 5 seconds, `BEAMEDGE_HEALTH_STABILITY_SECONDS`). This catches binaries that start and listen before crashing.
+- In force mode, if the Xilinx PCIe device is not enumerated, attempts `/sys/bus/pci/rescan` before starting the server. If PCIe cannot be enumerated or the health check fails, records the forced update as applied and reboots when `beamedge-server.service` is enabled; the updated services start after reboot.
+- Rolls back to the backed-up files, updater binary and both service units (reloading systemd) and restarts the backed-up services if replacement or health check fails in normal mode. Upgrading from a release without the updater service installs it; rollback stops/removes it and restores the old combined server update listener.
 - Writes the final state to `beamedge/update_state.json`.
 
 Full upgrade/downgrade flow and rollback details: [Update Flow](update_flow.md).
 
 ### 11.5 Update Status and States
 
-`update_status` returns the state fields listed in section 4.6.5. The state values are:
+`update_status` on port `8081` returns the state fields listed in section 11.2. The state values are:
 
 | State | Meaning |
 | :--- | :--- |
 | `idle` | no update in progress |
-| `prepared` | signal processing stopped; waiting for upload on port `8081` |
+| `prepared` | update prepared; waiting for upload on port `8081` |
 | `receiving` | receiving or resuming package chunks |
 | `verifying` | running SHA-256, archive, version and hardware-config checks |
 | `applying` | updater launched; stopping/replacing/restarting server |

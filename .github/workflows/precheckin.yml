@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       skip_test:
-        description: Reserved for future use
+        description: Skip host runtime smoke tests
+        type: boolean
+        default: false
+      skip_all:
+        description: Skip build, tests and packaging (status only)
         type: boolean
         default: false
       package:
@@ -43,6 +47,7 @@ jobs:
       - name: Show requested options
         run: |
           echo "skip_test=${{ inputs.skip_test }}"
+          echo "skip_all=${{ inputs.skip_all }}"
           echo "package=${{ inputs.package }}"
           echo "docs_only=${{ inputs.docs_only }}"
 
@@ -75,7 +80,7 @@ jobs:
           echo "id=${check_id}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify docs-only change
-        if: ${{ inputs.docs_only }}
+        if: ${{ inputs.docs_only && !inputs.skip_all }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
@@ -94,25 +99,29 @@ jobs:
           printf '%s\n' "${changed}"
 
       - name: Install aarch64 cross toolchain
-        if: ${{ !inputs.docs_only }}
+        if: ${{ !inputs.docs_only && !inputs.skip_all }}
         uses: ./.github/actions/install-aarch64-toolchain
 
+      - name: Run host runtime smoke tests
+        if: ${{ !inputs.docs_only && !inputs.skip_all && !inputs.skip_test }}
+        run: bash scripts/test/run_host_tests.sh
+
       - name: Build
-        if: ${{ !inputs.docs_only && !inputs.package }}
+        if: ${{ !inputs.docs_only && !inputs.skip_all && !inputs.package }}
         env:
           # GCC 8 keeps std::filesystem in the separate libstdc++fs library.
           BEAMEDGE_CXX_STANDARD_LIBRARIES: "-lstdc++fs"
         run: bash scripts/package_release.sh --build-only
 
       - name: Build and package
-        if: ${{ !inputs.docs_only && inputs.package }}
+        if: ${{ !inputs.docs_only && !inputs.skip_all && inputs.package }}
         env:
           # GCC 8 keeps std::filesystem in the separate libstdc++fs library.
           BEAMEDGE_CXX_STANDARD_LIBRARIES: "-lstdc++fs"
         run: bash scripts/package_release.sh
 
       - name: Upload pre-checkin package
-        if: ${{ !inputs.docs_only && inputs.package }}
+        if: ${{ !inputs.docs_only && !inputs.skip_all && inputs.package }}
         uses: actions/upload-artifact@v6
         with:
           name: beamedge-server-precheck

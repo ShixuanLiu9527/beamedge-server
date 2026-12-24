@@ -10,7 +10,6 @@
 #include "hybrid/hybrid_bf.h"
 #include "server/net/control_worker.h"
 #include "server/net/frame_publisher.h"
-#include "server/update/update_manager.h"
 #include "3rdparty/nlohmann/json.hpp"
 
 namespace spdlog
@@ -76,8 +75,6 @@ namespace beamedge
         size_t DataQueueFrames() const { return this->server_config_.data_queue_frames; }
         size_t ControlQueueFrames() const { return this->server_config_.control_queue_frames; }
         uint16_t UpdatePort() const { return this->server_config_.update_port; }
-        std::string UpdateToken() const { return this->server_config_.update_token; }
-        std::shared_ptr<update::UpdateManager> UpdateManagerPtr() const { return this->update_manager_; }
         const std::string &ServerVersion() const { return this->server_version_; }
 
         void SetPublisher(const std::shared_ptr<net::FramePublisher> &publisher);
@@ -126,7 +123,6 @@ namespace beamedge
         std::string beamformer_name_ = "dcrcb";
         int no_bf_channel_ = 0;
 
-        std::shared_ptr<update::UpdateManager> update_manager_;
         std::string server_version_ = "unknown";
         std::string array_config_path_;
         std::string fir_config_path_;
@@ -141,7 +137,6 @@ namespace beamedge
         std::string model_upload_sha256_;
         std::string model_upload_temp_path_;
 
-        std::atomic<bool> resume_beamformer_on_cancel_{false};
         std::atomic<uint64_t> bf_sequence_{0};
         std::atomic<uint64_t> scan_sequence_{0};
         std::atomic<uint64_t> inference_sequence_{0};

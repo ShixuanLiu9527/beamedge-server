@@ -1,6 +1,8 @@
 [Unit]
 Description=BeamEdge server
 After=network.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
 
 [Service]
 Type=simple

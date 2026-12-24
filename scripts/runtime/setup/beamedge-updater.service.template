@@ -1,0 +1,16 @@
+[Unit]
+Description=BeamEdge updater service
+After=network.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=@BEAMEDGE_DIR@
+ExecStart=/bin/bash "@BEAMEDGE_DIR@/scripts/runtime/run_updater.sh"
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

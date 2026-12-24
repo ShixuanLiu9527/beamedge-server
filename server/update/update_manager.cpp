@@ -114,9 +114,9 @@ namespace
 }
 
 beamedge::update::UpdateManager::UpdateManager(const std::string &root_dir,
-                                            const std::string &token,
-                                            uint16_t update_port,
-                                            const std::string &current_version)
+                                               const std::string &token,
+                                               uint16_t update_port,
+                                               const std::string &current_version)
     : root_dir_(root_dir.empty() ? "." : root_dir),
       token_(token),
       update_port_(update_port),
@@ -200,8 +200,8 @@ void beamedge::update::UpdateManager::RefreshStateLocked()
 }
 
 bool beamedge::update::UpdateManager::SaveStateLocked(const std::string &state,
-                                                   const std::string &to_version,
-                                                   const std::string &message)
+                                                      const std::string &to_version,
+                                                      const std::string &message)
 {
     this->state_.state = state;
     this->state_.to_version = to_version;
@@ -274,8 +274,8 @@ bool beamedge::update::UpdateManager::IsUploading() const
 }
 
 bool beamedge::update::UpdateManager::Prepare(const std::string &token,
-                                            bool force,
-                                            std::string *error)
+                                              bool force,
+                                              std::string *error)
 {
     std::lock_guard<std::mutex> lock(this->mut_);
     if (!this->CheckToken(token))
@@ -345,11 +345,11 @@ nlohmann::json beamedge::update::UpdateManager::StatusJson() const
 }
 
 bool beamedge::update::UpdateManager::BeginUpload(const std::string &token,
-                                               uint64_t size,
-                                               const std::string &sha256,
-                                               uint64_t *resume_offset,
-                                               uint64_t *chunk_size,
-                                               std::string *error)
+                                                  uint64_t size,
+                                                  const std::string &sha256,
+                                                  uint64_t *resume_offset,
+                                                  uint64_t *chunk_size,
+                                                  std::string *error)
 {
     std::lock_guard<std::mutex> lock(this->mut_);
     if (!this->CheckToken(token))
@@ -447,10 +447,10 @@ bool beamedge::update::UpdateManager::BeginUpload(const std::string &token,
 }
 
 bool beamedge::update::UpdateManager::WriteChunk(uint64_t offset,
-                                              const uint8_t *data,
-                                              size_t length,
-                                              uint64_t *received,
-                                              std::string *error)
+                                                 const uint8_t *data,
+                                                 size_t length,
+                                                 uint64_t *received,
+                                                 std::string *error)
 {
     std::lock_guard<std::mutex> lock(this->mut_);
     if (!this->upload_active_ || this->upload_fd_ < 0 || this->state_.state != "receiving")
@@ -508,8 +508,8 @@ bool beamedge::update::UpdateManager::WriteChunk(uint64_t offset,
 }
 
 bool beamedge::update::UpdateManager::VerifyPackageLocked(const std::string &sha256,
-                                                       std::string *output,
-                                                       std::string *error)
+                                                          std::string *output,
+                                                          std::string *error)
 {
     const std::string force_arg = this->force_ ? " --force" : "";
     if (!RunCapture("cd " + ShellQuote(this->root_dir_) +
@@ -536,20 +536,25 @@ bool beamedge::update::UpdateManager::LaunchApplyLocked(const std::string &sha25
      * the updater before it replaces the files. Launch it as a separate
      * transient unit instead; manual starts use setsid/nohup as before. */
     const std::string command =
-        "if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet beamedge-server 2>/dev/null; then "
+        "if command -v systemctl >/dev/null 2>&1 && "
+        "{ systemctl is-active --quiet beamedge-updater 2>/dev/null || systemctl is-active --quiet beamedge-server 2>/dev/null; }; then "
         "if ! command -v systemd-run >/dev/null 2>&1; then "
         "echo 'systemd-run is required to update a systemd-managed server' >&2; exit 1; fi; "
-        "systemd-run --quiet --collect --working-directory=" + working_directory +
+        "systemd-run --quiet --collect --working-directory=" +
+        working_directory +
         " /bin/bash -c " + ShellQuote(apply_command) +
         " || systemd-run --quiet --working-directory=" + working_directory +
         " /bin/bash -c " + ShellQuote(apply_command) + " || exit 1; "
-        "elif command -v setsid >/dev/null 2>&1; then "
-        "setsid /bin/bash -c " + ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
-        "elif command -v nohup >/dev/null 2>&1; then "
-        "nohup /bin/bash -c " + ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
-        "else "
-        "/bin/bash -c " + ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
-        "fi";
+                                                       "elif command -v setsid >/dev/null 2>&1; then "
+                                                       "setsid /bin/bash -c " +
+        ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
+                                    "elif command -v nohup >/dev/null 2>&1; then "
+                                    "nohup /bin/bash -c " +
+        ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
+                                    "else "
+                                    "/bin/bash -c " +
+        ShellQuote(apply_command) + " >/dev/null 2>&1 < /dev/null & "
+                                    "fi";
     const int status = std::system(command.c_str());
     if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
     {
@@ -561,8 +566,8 @@ bool beamedge::update::UpdateManager::LaunchApplyLocked(const std::string &sha25
 }
 
 bool beamedge::update::UpdateManager::FinishUpload(const std::string &token,
-                                                std::string *error,
-                                                std::string *info)
+                                                   std::string *error,
+                                                   std::string *info)
 {
     std::lock_guard<std::mutex> lock(this->mut_);
     if (!this->CheckToken(token))

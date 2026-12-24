@@ -41,8 +41,12 @@ STATE_FILE="${BEAMEDGE_ROOT}/update_state.json"
 STAGING_ROOT="${BEAMEDGE_ROOT}/.update"
 SELF_UPGRADE_TMPDIR="${BEAMEDGE_SELF_UPGRADE_TMPDIR:-}"
 PID_FILE="/run/beamedge.pid"
+UPDATER_PID_FILE="/run/beamedge-updater.pid"
 SERVICE_NAME="beamedge-server"
+UPDATER_SERVICE_NAME="beamedge-updater"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+UPDATER_SERVICE_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.service"
+UPDATER_BIN_NAME="beamedge-updater"
 
 ACTION=""
 PACKAGE=""
@@ -52,6 +56,10 @@ TARGET_JSON=""
 FORCE=0
 APPLY_ACTIVE=0
 APPLY_FINALIZED=0
+HAD_UPDATER_BINARY=0
+HAD_RUN_UPDATER=0
+HAD_UPDATER_SERVICE_UNIT=0
+UPDATER_SERVICE_CHANGED=0
 
 usage()
 {
@@ -173,28 +181,40 @@ render_service_unit()
     sed "s|@BEAMEDGE_DIR@|${escaped_root}|g" "${template}" > "${out}"
 }
 
-replace_service_unit()
+replace_service_unit_file()
 {
     local src="$1"
+    local target="$2"
     local dir tmp
-    dir="$(dirname "${SERVICE_FILE}")"
-    tmp="$(mktemp "${dir}/.${SERVICE_NAME}.service.XXXXXX")" || return 1
-    if ! cp -f "${src}" "${tmp}" || ! chmod 0644 "${tmp}" || ! mv -f "${tmp}" "${SERVICE_FILE}"; then
+    dir="$(dirname "${target}")"
+    tmp="$(mktemp "${dir}/.$(basename "${target}").XXXXXX")" || return 1
+    if ! cp -f "${src}" "${tmp}" || ! chmod 0644 "${tmp}" || ! mv -f "${tmp}" "${target}"; then
         rm -f "${tmp}"
         return 1
     fi
     return 0
 }
 
-restore_service_unit()
+replace_service_unit()
+{
+    replace_service_unit_file "$1" "${SERVICE_FILE}"
+}
+
+restore_service_unit_file()
 {
     local backup="$1"
+    local target="$2"
     [ -f "${backup}" ] || return 0
-    replace_service_unit "${backup}" || return 1
+    replace_service_unit_file "${backup}" "${target}" || return 1
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || return 1
     fi
     return 0
+}
+
+restore_service_unit()
+{
+    restore_service_unit_file "$1" "${SERVICE_FILE}"
 }
 
 verify_package()
@@ -220,12 +240,15 @@ verify_package()
         die "package contains unsafe path"
     fi
     grep -qx 'beamedge/server' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/server"; }
+    grep -qx 'beamedge/beamedge-updater' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/beamedge-updater"; }
     grep -qx 'beamedge/version.json' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/version.json"; }
     grep -qx 'beamedge/configs/array_config.json' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/configs/array_config.json"; }
     grep -qx 'beamedge/scripts/update/apply_update.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/update/apply_update.sh"; }
     grep -qx 'beamedge/scripts/update/beamedge-update-tool' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/update/beamedge-update-tool"; }
     grep -qx 'beamedge/scripts/runtime/run_server.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/run_server.sh"; }
+    grep -qx 'beamedge/scripts/runtime/run_updater.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/run_updater.sh"; }
     grep -qx 'beamedge/scripts/setup/beamedge-server.service.template' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/setup/beamedge-server.service.template"; }
+    grep -qx 'beamedge/scripts/setup/beamedge-updater.service.template' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/setup/beamedge-updater.service.template"; }
     grep -qx 'beamedge/xdma.ko' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/xdma.ko"; }
     grep -Eq '^beamedge/fftw3/.' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/fftw3 files"; }
     grep -Eq '^beamedge/rknpu2/.' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/rknpu2 files"; }
@@ -301,7 +324,9 @@ upgrade_updater_if_needed()
 
 is_systemd_mode()
 {
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    if command -v systemctl >/dev/null 2>&1 &&
+       { systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null ||
+         systemctl is-active --quiet "${UPDATER_SERVICE_NAME}" 2>/dev/null; }; then
         return 0
     fi
     return 1
@@ -363,6 +388,104 @@ start_server()
     return 0
 }
 
+stop_updater()
+{
+    local mode="$1"
+    if [ "${mode}" = "systemd" ]; then
+        systemctl stop "${UPDATER_SERVICE_NAME}" >/dev/null 2>&1 || true
+        for _ in $(seq 1 20); do
+            systemctl is-active --quiet "${UPDATER_SERVICE_NAME}" 2>/dev/null || return 0
+            sleep 0.5
+        done
+        return 1
+    fi
+    local pid=""
+    if [ -f "${UPDATER_PID_FILE}" ]; then
+        pid="$(cat "${UPDATER_PID_FILE}" 2>/dev/null || true)"
+    fi
+    if [ -z "${pid}" ] && command -v pgrep >/dev/null 2>&1; then
+        pid="$(pgrep -f "beamedge-updater --root" 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+        if [ -r "/proc/${pid}/cmdline" ] &&
+           ! tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -q "beamedge-updater"; then
+            pid=""
+        fi
+    fi
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+        kill -TERM "${pid}" 2>/dev/null || true
+        for _ in $(seq 1 20); do
+            kill -0 "${pid}" 2>/dev/null || break
+            sleep 0.5
+        done
+        if kill -0 "${pid}" 2>/dev/null; then
+            kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    fi
+    rm -f "${UPDATER_PID_FILE}" 2>/dev/null || true
+    return 0
+}
+
+start_updater()
+{
+    local mode="$1"
+    if [ "${mode}" = "systemd" ]; then
+        systemctl start "${UPDATER_SERVICE_NAME}" >/dev/null 2>&1 || return 1
+        return 0
+    fi
+    if [ ! -f "${BEAMEDGE_ROOT}/${UPDATER_BIN_NAME}" ] ||
+       [ ! -f "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" ]; then
+        return 1
+    fi
+    mkdir -p "${STAGING_ROOT}" 2>/dev/null || true
+    if command -v setsid >/dev/null 2>&1; then
+        ( cd "${BEAMEDGE_ROOT}" && setsid bash "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" \
+            >"${STAGING_ROOT}/updater.log" 2>&1 < /dev/null & )
+    else
+        ( cd "${BEAMEDGE_ROOT}" && nohup bash "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" \
+            >"${STAGING_ROOT}/updater.log" 2>&1 < /dev/null & )
+    fi
+    return 0
+}
+
+get_update_port()
+{
+    local port=""
+    if [ -x "${HELPER}" ]; then
+        port="$("${HELPER}" get-update-port --root "${BEAMEDGE_ROOT}" 2>/dev/null || true)"
+    fi
+    if ! [[ "${port}" =~ ^[0-9]+$ ]]; then
+        port="$(sed -n 's/.*"update-port"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p' \
+            "${BEAMEDGE_ROOT}/configs/server_config.json" 2>/dev/null | head -n 1)"
+    fi
+    [ -n "${port}" ] || port="8081"
+    printf '%s\n' "${port}"
+}
+
+server_pid()
+{
+    local mode="$1"
+    local pid=""
+    if [ "${mode}" = "systemd" ]; then
+        pid="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || true)"
+    elif [ -f "${PID_FILE}" ]; then
+        pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+    fi
+    printf '%s\n' "${pid}"
+}
+
+updater_pid()
+{
+    local mode="$1"
+    local pid=""
+    if [ "${mode}" = "systemd" ]; then
+        pid="$(systemctl show -p MainPID --value "${UPDATER_SERVICE_NAME}" 2>/dev/null || true)"
+    elif [ -f "${UPDATER_PID_FILE}" ]; then
+        pid="$(cat "${UPDATER_PID_FILE}" 2>/dev/null || true)"
+    fi
+    printf '%s\n' "${pid}"
+}
+
 server_healthy()
 {
     local mode="$1"
@@ -383,13 +506,48 @@ server_healthy()
     return 0
 }
 
+updater_healthy()
+{
+    local mode="$1"
+    local port
+    port="$(get_update_port)"
+    if [ "${mode}" = "systemd" ]; then
+        systemctl is-active --quiet "${UPDATER_SERVICE_NAME}" 2>/dev/null || return 1
+    else
+        local pid=""
+        [ -f "${UPDATER_PID_FILE}" ] && pid="$(cat "${UPDATER_PID_FILE}" 2>/dev/null || true)"
+        if [ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null; then
+            return 1
+        fi
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+
 wait_healthy()
 {
     local mode="$1"
-    local i
-    for i in $(seq 1 20); do
-        if server_healthy "${mode}"; then
-            return 0
+    local stability="${BEAMEDGE_HEALTH_STABILITY_SECONDS:-5}"
+    local i spid upid spid2 upid2
+    for i in $(seq 1 30); do
+        if server_healthy "${mode}" && updater_healthy "${mode}"; then
+            spid="$(server_pid "${mode}")"
+            upid="$(updater_pid "${mode}")"
+            if [ -z "${spid}" ] || [ "${spid}" = "0" ] ||
+               [ -z "${upid}" ] || [ "${upid}" = "0" ]; then
+                sleep 1
+                continue
+            fi
+            sleep "${stability}"
+            spid2="$(server_pid "${mode}")"
+            upid2="$(updater_pid "${mode}")"
+            if server_healthy "${mode}" && updater_healthy "${mode}" &&
+               [ "${spid}" = "${spid2}" ] && [ "${upid}" = "${upid2}" ]; then
+                return 0
+            fi
+            return 1
         fi
         sleep 1
     done
@@ -404,6 +562,7 @@ rollback_server()
     local had_fpga_config="${4:-0}"
     local had_array_config="${5:-0}"
     stop_server "${mode}" || true
+    stop_updater "${mode}" || true
     cp -p "${backup_dir}/server" "${BEAMEDGE_ROOT}/server" 2>/dev/null || true
     chmod 0755 "${BEAMEDGE_ROOT}/server" 2>/dev/null || true
     if [ "${had_version_json}" -eq 1 ]; then
@@ -433,6 +592,17 @@ rollback_server()
         replace_file "${backup_dir}/scripts/runtime/run_server.sh" \
             "${BEAMEDGE_ROOT}/scripts/runtime/run_server.sh" 0755 || true
     fi
+    if [ "${HAD_RUN_UPDATER}" -eq 1 ] && [ -f "${backup_dir}/scripts/runtime/run_updater.sh" ]; then
+        replace_file "${backup_dir}/scripts/runtime/run_updater.sh" \
+            "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" 0755 || true
+    else
+        rm -f "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" 2>/dev/null || true
+    fi
+    if [ "${HAD_UPDATER_BINARY}" -eq 1 ] && [ -f "${backup_dir}/beamedge-updater" ]; then
+        replace_file "${backup_dir}/beamedge-updater" "${BEAMEDGE_ROOT}/beamedge-updater" 0755 || true
+    else
+        rm -f "${BEAMEDGE_ROOT}/beamedge-updater" 2>/dev/null || true
+    fi
     if [ -f "${backup_dir}/xdma.ko" ]; then
         replace_file "${backup_dir}/xdma.ko" "${BEAMEDGE_ROOT}/xdma.ko" 0644 || true
     fi
@@ -442,10 +612,24 @@ rollback_server()
     if [ -d "${backup_dir}/rknpu2" ]; then
         replace_dir "${backup_dir}/rknpu2" "${BEAMEDGE_ROOT}/rknpu2" || true
     fi
+    if [ "${HAD_UPDATER_SERVICE_UNIT}" -eq 1 ] && [ -f "${backup_dir}/${UPDATER_SERVICE_NAME}.service" ]; then
+        restore_service_unit_file "${backup_dir}/${UPDATER_SERVICE_NAME}.service" "${UPDATER_SERVICE_FILE}" || true
+    else
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable "${UPDATER_SERVICE_NAME}.service" >/dev/null 2>&1 || true
+        fi
+        rm -f "${UPDATER_SERVICE_FILE}" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+    fi
     if [ -f "${backup_dir}/${SERVICE_NAME}.service" ]; then
         restore_service_unit "${backup_dir}/${SERVICE_NAME}.service" || true
     fi
     start_server "${mode}" || true
+    if [ "${HAD_UPDATER_BINARY}" -eq 1 ] || [ "${HAD_UPDATER_SERVICE_UNIT}" -eq 1 ]; then
+        start_updater "${mode}" || true
+    fi
 }
 
 pcie_xilinx_present()
@@ -552,11 +736,12 @@ apply_update()
 
     local work_dir
     work_dir="$(mktemp -d "${STAGING_ROOT}/apply.XXXXXX")" || die "cannot create temporary directory"
-    local extract_files=(beamedge/server beamedge/version.json \
+    local extract_files=(beamedge/server beamedge/beamedge-updater beamedge/version.json \
         beamedge/configs/array_config.json \
         beamedge/scripts/update/apply_update.sh beamedge/scripts/update/beamedge-update-tool \
-        beamedge/scripts/runtime/run_server.sh \
+        beamedge/scripts/runtime/run_server.sh beamedge/scripts/runtime/run_updater.sh \
         beamedge/scripts/setup/beamedge-server.service.template \
+        beamedge/scripts/setup/beamedge-updater.service.template \
         beamedge/xdma.ko beamedge/fftw3 beamedge/rknpu2)
     if [ "${FORCE}" -eq 1 ]; then
         extract_files+=(beamedge/configs/hardware/fpga_config.json)
@@ -568,20 +753,27 @@ apply_update()
     local update_script_src="${work_dir}/beamedge/scripts/update/apply_update.sh"
     local update_helper_src="${work_dir}/beamedge/scripts/update/beamedge-update-tool"
     local run_script_src="${work_dir}/beamedge/scripts/runtime/run_server.sh"
+    local run_updater_src="${work_dir}/beamedge/scripts/runtime/run_updater.sh"
+    local updater_src="${work_dir}/beamedge/beamedge-updater"
     local service_template_src="${work_dir}/beamedge/scripts/setup/beamedge-server.service.template"
+    local updater_service_template_src="${work_dir}/beamedge/scripts/setup/beamedge-updater.service.template"
     local desired_service_unit="${work_dir}/${SERVICE_NAME}.service"
+    local desired_updater_service_unit="${work_dir}/${UPDATER_SERVICE_NAME}.service"
     local xdma_src="${work_dir}/beamedge/xdma.ko"
     local fftw_dir_src="${work_dir}/beamedge/fftw3"
     local rknpu_dir_src="${work_dir}/beamedge/rknpu2"
     local array_config_src="${work_dir}/beamedge/configs/array_config.json"
     local merged_array_config="${work_dir}/array_config.json.merged"
     [ -f "${work_dir}/beamedge/server" ] || { rm -rf "${work_dir}"; die "package missing server"; }
+    [ -f "${updater_src}" ] || { rm -rf "${work_dir}"; die "package missing beamedge-updater"; }
     [ -f "${work_dir}/beamedge/version.json" ] || { rm -rf "${work_dir}"; die "package missing version.json"; }
     [ -f "${array_config_src}" ] || { rm -rf "${work_dir}"; die "package missing configs/array_config.json"; }
     [ -f "${update_script_src}" ] || { rm -rf "${work_dir}"; die "package missing update script"; }
     [ -f "${update_helper_src}" ] || { rm -rf "${work_dir}"; die "package missing update helper"; }
     [ -f "${run_script_src}" ] || { rm -rf "${work_dir}"; die "package missing run_server.sh"; }
+    [ -f "${run_updater_src}" ] || { rm -rf "${work_dir}"; die "package missing run_updater.sh"; }
     [ -f "${service_template_src}" ] || { rm -rf "${work_dir}"; die "package missing service unit template"; }
+    [ -f "${updater_service_template_src}" ] || { rm -rf "${work_dir}"; die "package missing updater service unit template"; }
     [ -f "${xdma_src}" ] || { rm -rf "${work_dir}"; die "package missing xdma.ko"; }
     [ -d "${fftw_dir_src}" ] || { rm -rf "${work_dir}"; die "package missing fftw3"; }
     [ -d "${rknpu_dir_src}" ] || { rm -rf "${work_dir}"; die "package missing rknpu2"; }
@@ -589,18 +781,26 @@ apply_update()
         rm -rf "${work_dir}"
         die "package missing configs/hardware/fpga_config.json"
     fi
-    chmod 0755 "${work_dir}/beamedge/server" "${update_script_src}" "${update_helper_src}" "${run_script_src}"
+    chmod 0755 "${work_dir}/beamedge/server" "${updater_src}" "${update_script_src}" "${update_helper_src}" "${run_script_src}" "${run_updater_src}"
     if ! bash -n "${update_script_src}" ||
        ! bash -n "${run_script_src}" ||
-       ! "${update_helper_src}" --help >/dev/null 2>&1; then
+       ! bash -n "${run_updater_src}" ||
+       ! "${update_helper_src}" --help >/dev/null 2>&1 ||
+       ! "${updater_src}" --help >/dev/null 2>&1; then
         rm -rf "${work_dir}"
-        die "invalid update script/helper in package"
+        die "invalid update script/helper/updater in package"
     fi
     if ! render_service_unit "${service_template_src}" "${desired_service_unit}" ||
        [ ! -s "${desired_service_unit}" ] ||
        grep -q '@BEAMEDGE_DIR@' "${desired_service_unit}"; then
         rm -rf "${work_dir}"
         die "invalid systemd service unit template in package"
+    fi
+    if ! render_service_unit "${updater_service_template_src}" "${desired_updater_service_unit}" ||
+       [ ! -s "${desired_updater_service_unit}" ] ||
+       grep -q '@BEAMEDGE_DIR@' "${desired_updater_service_unit}"; then
+        rm -rf "${work_dir}"
+        die "invalid updater systemd service unit template in package"
     fi
     if ! "${update_helper_src}" merge-array-config \
             --installed "${BEAMEDGE_ROOT}/configs/array_config.json" \
@@ -652,6 +852,18 @@ apply_update()
     mkdir -p "${backup_dir}/scripts/runtime" || { rm -rf "${work_dir}"; die "cannot create runtime script backup directory"; }
     cp -p "${BEAMEDGE_ROOT}/scripts/runtime/run_server.sh" "${backup_dir}/scripts/runtime/run_server.sh" || \
         { rm -rf "${work_dir}"; die "cannot back up run_server.sh"; }
+    HAD_UPDATER_BINARY=0
+    if [ -f "${BEAMEDGE_ROOT}/${UPDATER_BIN_NAME}" ]; then
+        cp -p "${BEAMEDGE_ROOT}/${UPDATER_BIN_NAME}" "${backup_dir}/${UPDATER_BIN_NAME}" || \
+            { rm -rf "${work_dir}"; die "cannot back up beamedge-updater"; }
+        HAD_UPDATER_BINARY=1
+    fi
+    HAD_RUN_UPDATER=0
+    if [ -f "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" ]; then
+        cp -p "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" "${backup_dir}/scripts/runtime/run_updater.sh" || \
+            { rm -rf "${work_dir}"; die "cannot back up run_updater.sh"; }
+        HAD_RUN_UPDATER=1
+    fi
     cp -p "${BEAMEDGE_ROOT}/xdma.ko" "${backup_dir}/xdma.ko" || \
         { rm -rf "${work_dir}"; die "cannot back up xdma.ko"; }
     cp -a "${BEAMEDGE_ROOT}/fftw3" "${backup_dir}/fftw3" || \
@@ -664,6 +876,20 @@ apply_update()
             cp -p "${SERVICE_FILE}" "${backup_dir}/${SERVICE_NAME}.service" || \
                 { rm -rf "${work_dir}"; die "cannot back up systemd service unit"; }
             service_unit_changed=1
+        fi
+    fi
+    HAD_UPDATER_SERVICE_UNIT=0
+    UPDATER_SERVICE_CHANGED=0
+    if [ "${mode}" = "systemd" ]; then
+        if [ -f "${UPDATER_SERVICE_FILE}" ]; then
+            cp -p "${UPDATER_SERVICE_FILE}" "${backup_dir}/${UPDATER_SERVICE_NAME}.service" || \
+                { rm -rf "${work_dir}"; die "cannot back up updater service unit"; }
+            HAD_UPDATER_SERVICE_UNIT=1
+            if ! cmp -s "${desired_updater_service_unit}" "${UPDATER_SERVICE_FILE}"; then
+                UPDATER_SERVICE_CHANGED=1
+            fi
+        else
+            UPDATER_SERVICE_CHANGED=1
         fi
     fi
     # Use the backed-up helper for the rest of this apply run.
@@ -681,11 +907,20 @@ apply_update()
         rm -rf "${work_dir}"
         die "failed to stop server"
     fi
+    if ! stop_updater "${mode}"; then
+        start_server "${mode}" || true
+        start_updater "${mode}" || true
+        APPLY_FINALIZED=1
+        write_state "failed" "failed to stop updater" "${target_json}"
+        rm -rf "${work_dir}"
+        die "failed to stop updater"
+    fi
 
     log "replacing server and version.json"
     if ! cp -f "${work_dir}/beamedge/server" "${STAGING_ROOT}/server.new" || \
        ! mv -f "${STAGING_ROOT}/server.new" "${BEAMEDGE_ROOT}/server"; then
         start_server "${mode}" || true
+        start_updater "${mode}" || true
         APPLY_FINALIZED=1
         write_state "failed" "failed to replace server" "${target_json}"
         rm -rf "${work_dir}"
@@ -741,8 +976,11 @@ apply_update()
         die "failed to replace update scripts; rolled back"
     fi
     log "replacing runtime files"
-    if ! replace_file "${run_script_src}" \
+    if ! replace_file "${updater_src}" "${BEAMEDGE_ROOT}/${UPDATER_BIN_NAME}" 0755 || \
+       ! replace_file "${run_script_src}" \
                       "${BEAMEDGE_ROOT}/scripts/runtime/run_server.sh" 0755 || \
+       ! replace_file "${run_updater_src}" \
+                      "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" 0755 || \
        ! replace_file "${xdma_src}" "${BEAMEDGE_ROOT}/xdma.ko" 0644 || \
        ! replace_dir "${fftw_dir_src}" "${BEAMEDGE_ROOT}/fftw3" || \
        ! replace_dir "${rknpu_dir_src}" "${BEAMEDGE_ROOT}/rknpu2"; then
@@ -752,16 +990,20 @@ apply_update()
         rm -rf "${work_dir}"
         die "failed to replace runtime files; rolled back"
     fi
-    if [ "${service_unit_changed}" -eq 1 ]; then
-        log "updating systemd service unit"
-        if ! replace_service_unit "${desired_service_unit}" || \
+    if [ "${mode}" = "systemd" ] && { [ "${service_unit_changed}" -eq 1 ] || [ "${UPDATER_SERVICE_CHANGED}" -eq 1 ]; }; then
+        log "updating systemd service units"
+        if { [ "${service_unit_changed}" -eq 1 ] && ! replace_service_unit "${desired_service_unit}"; } || \
+           { [ "${UPDATER_SERVICE_CHANGED}" -eq 1 ] && ! replace_service_unit_file "${desired_updater_service_unit}" "${UPDATER_SERVICE_FILE}"; } || \
            ! systemctl daemon-reload >/dev/null 2>&1; then
             rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
             APPLY_FINALIZED=1
-            write_state "rolled_back" "failed to update systemd service unit; rolled back" "${target_json}"
+            write_state "rolled_back" "failed to update systemd service units; rolled back" "${target_json}"
             rm -rf "${work_dir}"
-            die "failed to update systemd service unit; rolled back"
+            die "failed to update systemd service units; rolled back"
         fi
+    fi
+    if [ "${mode}" = "systemd" ]; then
+        systemctl enable "${UPDATER_SERVICE_NAME}.service" >/dev/null 2>&1 || true
     fi
 
     if [ "${FORCE}" -eq 1 ] && ! ensure_pcie_visible; then
@@ -771,11 +1013,29 @@ apply_update()
         return 0
     fi
 
-    log "starting server"
+    log "starting updater and server"
+    if ! start_updater "${mode}"; then
+        if [ "${FORCE}" -eq 1 ]; then
+            log "starting updater failed after forced update; rebooting"
+            stop_server "${mode}" || true
+            stop_updater "${mode}" || true
+            reboot_for_forced_update "${target_json}" "forced update applied; rebooting"
+            rm -rf "${work_dir}"
+            return 0
+        fi
+        log "starting updater failed; rolling back"
+        start_server "${mode}" || true
+        rollback_server "${mode}" "${backup_dir}" "${had_version_json}" "${had_fpga_config}" "${had_array_config}"
+        APPLY_FINALIZED=1
+        write_state "rolled_back" "failed to start updater; rolled back" "${target_json}"
+        rm -rf "${work_dir}"
+        die "failed to start updater; rolled back"
+    fi
     if ! start_server "${mode}"; then
         if [ "${FORCE}" -eq 1 ]; then
             log "starting server failed after forced update; rebooting"
             stop_server "${mode}" || true
+            stop_updater "${mode}" || true
             reboot_for_forced_update "${target_json}" "forced update applied; rebooting"
             rm -rf "${work_dir}"
             return 0
@@ -801,6 +1061,7 @@ apply_update()
     if [ "${FORCE}" -eq 1 ]; then
         log "health check failed after forced update; rebooting"
         stop_server "${mode}" || true
+        stop_updater "${mode}" || true
         reboot_for_forced_update "${target_json}" "forced update applied; rebooting"
         rm -rf "${work_dir}"
         return 0

@@ -13,6 +13,8 @@ BLUE='\033[1;34m'
 NC='\033[0m'  # No Color
 
 SERVICE_FILE="/etc/systemd/system/beamedge-server.service"
+UPDATER_SERVICE_NAME="beamedge-updater"
+UPDATER_SERVICE_FILE="/etc/systemd/system/${UPDATER_SERVICE_NAME}.service"
 START_NOW=0
 BEAMEDGE_DIR=""
 
@@ -30,6 +32,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVICE_TEMPLATE="${SCRIPT_DIR}/beamedge-server.service.template"
+UPDATER_SERVICE_TEMPLATE="${SCRIPT_DIR}/beamedge-updater.service.template"
 
 if [ -z "${BEAMEDGE_DIR}" ]; then
     if [ -f "./server" ] && [ -f "./xdma.ko" ]; then
@@ -50,7 +53,7 @@ BEAMEDGE_DIR="$(cd "${BEAMEDGE_DIR}" && pwd)" || {
     exit 1
 }
 
-for file in server xdma.ko scripts/runtime/run_server.sh; do
+for file in server beamedge-updater xdma.ko scripts/runtime/run_server.sh scripts/runtime/run_updater.sh; do
     if [ ! -f "${BEAMEDGE_DIR}/${file}" ]; then
         echo -e "${RED}Missing ${BEAMEDGE_DIR}/${file}${NC}"
         exit 1
@@ -66,6 +69,10 @@ if [ ! -f "${SERVICE_TEMPLATE}" ]; then
     echo -e "${RED}Missing service unit template: ${SERVICE_TEMPLATE}${NC}"
     exit 1
 fi
+if [ ! -f "${UPDATER_SERVICE_TEMPLATE}" ]; then
+    echo -e "${RED}Missing updater service unit template: ${UPDATER_SERVICE_TEMPLATE}${NC}"
+    exit 1
+fi
 
 if ! command -v systemctl >/dev/null 2>&1; then
     echo -e "${RED}systemctl not found; cannot install a systemd service.${NC}"
@@ -74,39 +81,51 @@ if ! command -v systemctl >/dev/null 2>&1; then
 fi
 
 SERVICE_DIR="$(dirname "${SERVICE_FILE}")"
-TMP_SERVICE="$(mktemp "${SERVICE_DIR}/.beamedge-server.service.XXXXXX")" || {
-    echo -e "${RED}Cannot create temporary service unit in ${SERVICE_DIR}.${NC}"
-    exit 1
-}
 ESCAPED_DIR="$(printf '%s' "${BEAMEDGE_DIR}" | sed 's/[\\&|]/\\&/g')"
-if ! sed "s|@BEAMEDGE_DIR@|${ESCAPED_DIR}|g" "${SERVICE_TEMPLATE}" > "${TMP_SERVICE}" ||
-   ! chmod 0644 "${TMP_SERVICE}" ||
-   ! mv -f "${TMP_SERVICE}" "${SERVICE_FILE}"; then
-    rm -f "${TMP_SERVICE}"
-    echo -e "${RED}Failed to install ${SERVICE_FILE}.${NC}"
+install_unit()
+{
+    local template="$1"
+    local target="$2"
+    local tmp
+    tmp="$(mktemp "${SERVICE_DIR}/.$(basename "${target}").XXXXXX")" || return 1
+    if ! sed "s|@BEAMEDGE_DIR@|${ESCAPED_DIR}|g" "${template}" > "${tmp}" ||
+       ! chmod 0644 "${tmp}" ||
+       ! mv -f "${tmp}" "${target}"; then
+        rm -f "${tmp}"
+        return 1
+    fi
+    return 0
+}
+if ! install_unit "${SERVICE_TEMPLATE}" "${SERVICE_FILE}" ||
+   ! install_unit "${UPDATER_SERVICE_TEMPLATE}" "${UPDATER_SERVICE_FILE}"; then
+    echo -e "${RED}Failed to install service unit files.${NC}"
     exit 1
 fi
 
 systemctl daemon-reload
 systemctl enable beamedge-server.service
+systemctl enable "${UPDATER_SERVICE_NAME}.service"
 
 echo -e "${GREEN}Installed ${SERVICE_FILE}${NC}"
+echo -e "${GREEN}Installed ${UPDATER_SERVICE_FILE}${NC}"
 echo -e "  WorkingDirectory: ${BLUE}${BEAMEDGE_DIR}${NC}"
 
 if [ "${START_NOW}" -eq 1 ]; then
-    if systemctl restart beamedge-server.service; then
-        sleep 1
-        if systemctl is-active --quiet beamedge-server.service; then
-            echo -e "${GREEN}beamedge-server.service is running.${NC}"
+    if systemctl restart "${UPDATER_SERVICE_NAME}.service" &&
+       systemctl restart beamedge-server.service; then
+        sleep 2
+        if systemctl is-active --quiet beamedge-server.service &&
+           systemctl is-active --quiet "${UPDATER_SERVICE_NAME}.service"; then
+            echo -e "${GREEN}beamedge-server.service and beamedge-updater.service are running.${NC}"
         else
-            echo -e "${RED}Service failed to start. Check: journalctl -u beamedge-server -n 50${NC}"
+            echo -e "${RED}Service failed to start. Check: journalctl -u beamedge-server -n 50; journalctl -u beamedge-updater -n 50${NC}"
             exit 1
         fi
     else
-        echo -e "${RED}Failed to start beamedge-server.service.${NC}"
+        echo -e "${RED}Failed to start services.${NC}"
         exit 1
     fi
 else
-    echo -e "${YELLOW}Service enabled at boot. Start it now with:${NC}"
-    echo -e "  sudo systemctl start beamedge-server.service"
+    echo -e "${YELLOW}Services enabled at boot. Start them now with:${NC}"
+    echo -e "  sudo systemctl start beamedge-updater.service beamedge-server.service"
 fi

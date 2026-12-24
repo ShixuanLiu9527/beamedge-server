@@ -5,7 +5,7 @@
 <a href="./protocol_cmd.md">English</a> &nbsp;|&nbsp; <b>简体中文</b>
 
 > 协议版本: 1
-> 传输: TCP, 控制端口 8080 + 升级端口 8081, little-endian
+> 传输: TCP, 控制端口 8080 + 独立升级服务端口 8081, little-endian
 > 实现: `server/net/` (Asio 1.30.2, Standalone)
 > 相关文档: [更新流程](update_flow_cn.md), [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)
 
@@ -16,7 +16,7 @@
 - 控制端口 (`8080`): 客户端发送 `CONTROL_REQUEST` 帧和可选的 `MODEL_DATA` 帧; 服务端发送 `CONTROL_RESPONSE` 帧并主动推送 `BF_DATA`, `SCAN_DATA` 和 `INFERENCE_DATA` 帧.
 - 同时只维护一个控制客户端; 后建立的连接替换活动连接.
 - 控制响应优先于排队的数据帧发送; 单一写者串行输出, 帧不会穿插.
-- 升级端口 (`8081`): 客户端通过 `UPDATE_*` 帧向服务端上传发布包. 它与控制连接分离, 使用相同的 40 字节帧头.
+- 升级端口 (`8081`): 由独立进程 `beamedge-updater` 提供. 支持升级控制请求 (`update_prepare`, `update_cancel`, `update_status`) 的 `CONTROL_REQUEST`/`CONTROL_RESPONSE` 帧, 以及发布包上传的 `UPDATE_*` 帧. 使用相同的 40 字节帧头.
 - 所有多字节整数字段均为 little-endian; JSON payload 为 UTF-8.
 
 ## 2. 帧格式
@@ -48,8 +48,8 @@
 
 | 值 | 类型 | 端口 | 方向 | payload | 参考 |
 | ---: | :--- | :--- | :--- | :--- | :--- |
-| `0x0001` | `CONTROL_REQUEST` | `8080` | 客户端 → 服务端 | JSON 控制请求 | 第 4 节 |
-| `0x0002` | `CONTROL_RESPONSE` | `8080` | 服务端 → 客户端 | JSON 控制响应 | 第 4 节 |
+| `0x0001` | `CONTROL_REQUEST` | `8080`, `8081` | 客户端 → 服务端 | JSON 控制请求 (`8081` 仅升级命令) | 第 4, 11 节 |
+| `0x0002` | `CONTROL_RESPONSE` | `8080`, `8081` | 服务端 → 客户端 | JSON 控制响应 | 第 4, 11 节 |
 | `0x0003` | `BF_DATA` | `8080` | 服务端 → 客户端 | 32 字节数据头 + 采样 | 第 5 节 |
 | `0x0004` | `SCAN_DATA` | `8080` | 服务端 → 客户端 | 32 字节数据头 + 扫描值 | 第 6 节 |
 | `0x0005` | `INFERENCE_DATA` | `8080` | 服务端 → 客户端 | 32 字节数据头 + Q31 tensor | 第 7 节 |
@@ -63,9 +63,9 @@
 
 方向与端口规则:
 
-- 控制端口只接受客户端发来的 `CONTROL_REQUEST` 和 `MODEL_DATA`.
-- 升级端口先接受 `UPDATE_HELLO`, 之后接受 `UPDATE_CHUNK` 和 `UPDATE_FINISH`.
-- `MODEL_DATA` 只在控制端口接受; `UPDATE_*` 消息只在升级端口使用.
+- 控制端口只接受客户端发来的 `CONTROL_REQUEST` 和 `MODEL_DATA`; 服务器升级命令不在 `8080` 处理.
+- 升级端口每次连接处理一个升级控制 `CONTROL_REQUEST`, 或从 `UPDATE_HELLO` 开始的上传会话 (`UPDATE_CHUNK`/`UPDATE_FINISH`).
+- `MODEL_DATA` 只在控制端口接受; `UPDATE_*` 消息只在 `8081` 端口使用.
 
 ## 4. 控制协议
 
@@ -125,24 +125,22 @@
 | `5` | `BUSY` | 控制 worker 队列满, 模型上传已在进行, 或操作冲突 |
 | `6` | `INTERNAL` | 内部错误, 如硬件停止/重定向失败, 文件 I/O 错误, 或配置文件非法 |
 | `7` | `UNAUTHORIZED` | 升级 token 缺失或错误 |
-| `8` | `UPDATING` | 服务器升级进行中, 或 `applying` 状态下调用 `update_cancel` |
+| `8` | `UPDATING` | 升级正在应用, 或取消操作与 applying 状态冲突 |
 
 ### 4.4 认证与升级状态规则
 
 升级 token:
 
 - `configs/server_config.json` 包含 `update-token` 和 `update-port`.
-- 需要 `params.token` 的命令: `update_prepare`, `update_cancel`, `model_update_begin`, `model_update_end`, `model_update_abort`.
+- 需要 `params.token` 的命令: 升级端口 (`8081`) 的 `update_prepare`, `update_cancel`, 以及控制端口 (`8080`) 的 `model_update_begin`, `model_update_end`, `model_update_abort`.
 - token 缺失或不匹配返回错误 `7`.
-- `update-token` 为空时, 不启动 `8081` 升级监听端口, 且所有 token 校验失败.
+- `configs/server_config.json` 中的 `update-token` 和 `update-port` 由独立升级服务读取; `update-port > 0` 且 `update-token` 非空时升级服务才启动.
 
-服务器升级进行中:
+升级状态:
 
 - 升级状态为 `idle`, `prepared`, `receiving`, `verifying`, `applying`, `success`, `failed`, `rolled_back` 之一.
-- 状态为 `prepared`, `receiving`, `verifying` 或 `applying` 时, 控制端口只接受 `ack`, `get_status`, `update_status`, `update_cancel` 和 `get_array_config`; 其他命令返回错误 `8`.
-- `ping` 在命令分发之前由网络线程直接处理, 升级进行中也可用.
-- 模型上传进行中时 `update_prepare` 返回错误 `5`; 服务器升级进行中时模型更新命令返回错误 `8`.
-- 除 `applying` 外, 升级活动状态允许 `update_cancel`; `applying` 阶段调用返回错误 `8`.
+- 升级状态由独立升级服务和 `update_status` (端口 `8081`) 管理; 控制端口 `8080` 不再根据升级状态阻塞其他命令.
+- 除 `applying` 外, 活动状态允许 `update_cancel`; `applying` 阶段调用返回错误 `8`.
 
 ### 4.5 命令总览
 
@@ -165,9 +163,6 @@
 | `get_array_config` | `{}` | 返回已保存的 `array_config.json` (`params.array_config`) |
 | `set_array_config` | `{"array_config":{...}}` | 校验并持久化 `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | 校验并持久化 `configs/fir_config.json` 中的 FIR 长度 |
-| `update_prepare` | `{"token":"..."}` | 停止信号处理并准备服务器升级 |
-| `update_cancel` | `{"token":"..."}` | 取消待执行的服务器升级 |
-| `update_status` | `{}` | 返回服务器升级状态和元数据 |
 | `model_update_begin` | `{"token":"...","size":"...","sha256":"..."}` | 开始模型文件上传 |
 | `model_update_end` | `{"token":"..."}` | 校验并替换模型文件 |
 | `model_update_abort` | `{"token":"..."}` | 取消模型上传并删除临时文件 |
@@ -257,7 +252,6 @@
 | `data_client` | 有数据客户端会话连接时为 `"1"`, 否则 `"0"` |
 | `protocol_version` | `"1"` |
 | `server_version` | `./version.json` 中的 `version` |
-| `update_state` | 当前升级状态 (第 11.5 节) |
 
 错误: 正常情况下无.
 
@@ -451,55 +445,9 @@
 
 长度必须为 2 的幂且位于 `ack.params.limits` 返回的 `[fir_min_length, fir_max_length]` 内. 默认硬件和配置下合法值为 `16, 32, 64, 128, 256, 512`. 服务端只修改 `length`, 保留其他字段, 原子写入 `configs/fir_config.json`, 不重启波束形成器. 服务器启动加载 `fir_config.json` 时也执行同样的 2 的幂校验. 错误: `3` 长度缺失/非法, 非 2 的幂或超出范围; `4` 配置路径缺失或不可读; `6` 配置 JSON 非法或文件写入/替换失败; `8` 服务器升级进行中.
 
-#### 4.6.5 升级与模型更新命令
+#### 4.6.5 模型更新命令
 
-##### `update_prepare`
-
-| 参数 | 类型 | 必填 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `token` | string | 是 | `configs/server_config.json` 中的升级 token |
-| `force` | string 或 boolean | 否 | `"1"`/`true` 跳过硬件配置一致性检查, 并在应用时替换 `configs/hardware/fpga_config.json`; 默认 false |
-
-响应 `params`:
-
-| 字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `update_port` | string | 升级监听端口 (`update-port`) |
-| `current_version` | string | 当前已安装服务器版本 |
-| `max_chunk_bytes` | string | 建议分块大小 (`"1048576"`, 1 MiB) |
-
-停止波束形成器和所有信号处理, 复位硬件, 清理暂存文件, 并将升级状态设为 `prepared`. 之后需通过升级端口上传. 启用 `force` 时, 升级包校验只跳过已安装配置与包内 `configs/hardware/fpga_config.json` 的一致性检查; SHA-256, 压缩包安全, 版本信息, 架构和内核 vermagic 校验执行, 并在应用阶段安装包内硬件配置. 错误: `3` force 参数非法; `4` 升级管理器不可用; `5` 模型上传进行中; `6` 波束形成器停止或状态写入失败; `7` token 错误; `8` 另一个服务器升级正在进行.
-
-##### `update_cancel`
-
-| 参数 | 类型 | 必填 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `token` | string | 是 | 升级 token |
-
-响应 `params`:
-
-| 字段 | 值 |
-| :--- | :--- |
-| `state` | `"idle"` |
-
-取消待执行的升级, 关闭上传文件并删除暂存升级包文件. 如果调用 `update_prepare` 时波束形成器正在运行, 取消成功后会按当前配置重新启动它. 状态为 `applying` 时不允许 (错误 `8`). 错误: `4` 升级管理器不可用; `7` token 错误; `8` 正在应用升级或取消失败; `3`/`4`/`6` 表示取消成功但波束形成器重启失败.
-
-##### `update_status`
-
-请求 `params`: 无 (`{}`).
-
-响应 `params`:
-
-| 字段 | 说明 |
-| :--- | :--- |
-| `state` | `idle`, `prepared`, `receiving`, `verifying`, `applying`, `success`, `failed` 或 `rolled_back` |
-| `from_version` | 升级状态中记录的源版本 |
-| `to_version` | 本次升级记录的目标版本; 检测前可能为空 |
-| `message` | 最近一次状态或错误信息 |
-| `updated_at` | 最近状态变化的 UTC 时间 (`YYYY-MM-DDTHH:MM:SSZ`) |
-| `current_version` | 运行中的服务器版本 |
-
-服务器升级进行中仍允许调用. 状态持久化在 `beamedge/update_state.json`. 错误: 正常情况下无.
+服务器升级命令 (`update_prepare`, `update_cancel`, `update_status`) 已移至端口 `8081`, 详见第 11.2 节.
 
 ##### `model_update_begin`
 
@@ -658,13 +606,25 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 
 ### 11.1 端口与连接准备
 
-- 升级监听绑定 `0.0.0.0:<update-port>` (默认 `8081`, 由 `configs/server_config.json` 的 `update-port` 配置).
-- 只有 `update-port > 0` 且 `update-token` 非空时才启动监听.
+- 独立进程 `beamedge-updater` 绑定 `0.0.0.0:<update-port>` (默认 `8081`, 由 `configs/server_config.json` 的 `update-port` 配置), 与 `server` 进程分离.
+- 只有 `update-port > 0` 且 `update-token` 非空时升级服务才启动.
 - 升级帧使用与第 2 节相同的 40 字节帧格式. 该端口入站帧最大 payload 为协议上限 `8388608` 字节.
-- 同一时间只处理一个上传连接.
-- 上传前客户端必须在控制端口 (`8080`) 调用 `update_prepare` 并携带静态 token. 该命令停止所有信号处理并将升级状态设为 `prepared`.
+- 同一时间处理一个连接: 一个升级控制 `CONTROL_REQUEST`, 或从 `UPDATE_HELLO` 开始的上传会话.
+- 升级控制命令使用标准控制 JSON 信封 (第 4.1 节) 在 `8081` 通信; `CONTROL_RESPONSE` 回显 `request_id`. 端口 `8080` 不处理服务器升级命令.
 
 ### 11.2 消息
+
+端口 `8081` 升级控制命令:
+
+| 命令 | params | 响应 params |
+| :--- | :--- | :--- |
+| `update_prepare` | `{"token":"...","force":"0"\|"1"}` | `update_port`, `current_version`, `max_chunk_bytes` |
+| `update_cancel` | `{"token":"..."}` | `state: "idle"` |
+| `update_status` | `{}` | `state`, `from_version`, `to_version`, `message`, `updated_at`, `current_version` |
+
+`update_prepare` 校验 token, 清除暂存上传文件并将升级状态设为 `prepared`. 它不停止波束形成器; 应用阶段会停止并重启 server 与 updater 两个服务. `force` 启用时仅跳过已安装与包内 `configs/hardware/fpga_config.json` 的一致性比较; SHA-256、压缩包安全、版本元数据、架构和 kernel vermagic 校验仍然执行, 包内硬件配置会在应用阶段安装. 错误码遵循第 4.3 节: `3` force/参数非法, `6` 状态写入失败, `7` token 错误, `8` 升级正在应用.
+
+端口 `8081` 上传帧:
 
 | 值 | 消息 | 方向 | payload |
 | ---: | :--- | :--- | :--- |
@@ -679,7 +639,7 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 
 ### 11.3 上传时序与错误响应
 
-1. 连接升级端口, 第一帧发送 `UPDATE_HELLO`.
+1. 先向端口 `8081` 发送 `CONTROL_REQUEST` `update_prepare` (携带静态 token), 然后另建连接发送 `UPDATE_HELLO` 开始上传.
    - `token`: 必填静态 token.
    - `size`: 必填升级包字节数; `1 <= size <= 67108864` (64 MiB).
    - `sha256`: 必填 64 个十六进制字符; 输入大小写不敏感, 服务端统一转小写.
@@ -698,7 +658,7 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
    - 失败响应: `UPDATE_RESULT`, `ok:false`, `state:"failed"`, `error:"verify_failed"`, `info` 为详情. 包括接收大小不一致和校验失败.
    - 成功响应: `UPDATE_RESULT`, `ok:true`, `state:"applying"`, `info` 为校验输出. 随后服务端关闭升级连接并启动升级脚本.
 5. 非预期帧处理:
-   - 第一帧不是 `UPDATE_HELLO` 时, 服务端发送 `UPDATE_RESULT` (`ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_HELLO"`) 并关闭连接.
+   - 第一帧既不是 `CONTROL_REQUEST` 也不是 `UPDATE_HELLO` 时, 服务端发送 `UPDATE_RESULT` (`ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_HELLO"`) 并关闭连接.
    - 合法 `UPDATE_HELLO` 之后收到 `UPDATE_CHUNK` 和 `UPDATE_FINISH` 以外的帧时, 服务端发送 `UPDATE_RESULT` (`ok:false`, `state:"failed"`, `error:"unexpected_frame"`, `info:"expected UPDATE_CHUNK or UPDATE_FINISH"`) 并关闭连接.
 
 板端暂存文件:
@@ -719,34 +679,36 @@ bash ./scripts/update/apply_update.sh --verify \
 校验内容:
 
 - 已接收 tar 包的 SHA-256 与 `UPDATE_HELLO` 中的 `sha256` 一致.
-- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
+- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
 - `beamedge/version.json` 是合法 JSON, 包含可解析的 `version`, `arch` 为 `aarch64`, 以及 `kernel_vermagic`.
 - 已安装版本信息存在时, `kernel_vermagic` 与已安装值一致 (优先取已安装 `version.json`, 缺失时从已安装 `xdma.ko` 提取).
 - 只比较 `configs/hardware/fpga_config.json`: 板端文件和包内文件都按 JSON 解析后比较键值语义, 忽略空白, 换行, 缩进格式和对象 key 顺序. 这是唯一与硬件绑定的配置; 其他配置文件不校验, 也不会被替换, 但 `configs/array_config.json` 会在应用阶段部分更新: 替换包内 `beam_forming_array.format` 和 `beam_forming_array.info` 部分, 保留板端 `beam_forming_array.array` 阵列几何参数. 包内 array 配置必须包含合法的 `beam_forming_array.format`, `info` 和 `array`; 板端已存在 array 配置时必须包含 `beam_forming_array.array`. `fpga_config.json` 缺失, 非法或不一致会同时拒绝升级和降级; 如果 `update_prepare` 带 `force`, 则跳过该一致性比较, 包内配置会校验为合法 JSON 并在应用阶段安装.
 
-校验通过后服务端后台启动独立升级脚本 (`beamedge/scripts/update/apply_update.sh --apply`), 返回 `UPDATE_RESULT {"ok":true,"state":"applying",...}`, 并关闭升级连接. 服务器由 systemd 管理时, 升级脚本作为独立临时 systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止; 手动启动时使用 `setsid` 或 `nohup`. 升级脚本:
+校验通过后升级进程启动独立 apply 脚本 (`beamedge/scripts/update/apply_update.sh --apply`) 作为临时 systemd 单元 (手动模式使用 `setsid`/`nohup`), 避免停止 `beamedge-server.service` 和 `beamedge-updater.service` 时被一起终止; 随后返回 `UPDATE_RESULT {"ok":true,"state":"applying",...}` 并关闭连接. apply 脚本:
 
-- 再次校验升级包并持有 `.update/lock`.
-- 如果 `beamedge-server.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 或匹配的 `server --server-config` 进程启停, 并通过 `scripts/runtime/run_server.sh` 重启.
-- 备份当前 `beamedge/server`, `beamedge/version.json`, `configs/array_config.json`, updater 文件 `scripts/update/apply_update.sh` 和 `scripts/update/beamedge-update-tool`, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/` 和 `rknpu2/` (force 模式还包括 `configs/hardware/fpga_config.json`) 到带时间戳的 `.update/backup-<timestamp>-<from_version>.bak/` 目录; systemd 模式下如果服务单元模板渲染结果与 `/etc/systemd/system/beamedge-server.service` 不同, 同时备份当前服务单元到该目录. 停止服务器, 原子替换文件和目录 (包括合并后的 `configs/array_config.json`: 包内 `format`/`info` 加板端 `array` 几何); 服务单元需要刷新时原子替换服务单元并执行 `systemctl daemon-reload` (内容相同则跳过, 不执行 `systemctl enable/disable`, 不修改 drop-in), 然后启动服务器并最多等待 20 秒进行健康检查 (服务/PID 存活且控制端口可建立 TCP 连接). 升级成功后在 `.update/` 下只保留最近的两个 `.bak` 备份目录.
-- force 模式下如果未枚举到 Xilinx PCIe 设备, 启动服务器前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统, 重启后由 systemd 启动更新后的服务器.
-- 普通模式下替换或健康检查失败时恢复备份文件和服务单元 (重新 `daemon-reload`) 并重启备份版本.
+- 再次校验升级包并持有 `.update/lock`, 同时校验新 updater 二进制 (`--help`) 和两个服务单元模板.
+- 如果 `beamedge-server.service` 或 `beamedge-updater.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 和 `/run/beamedge-updater.pid` 启停, 并通过 `run_server.sh` / `run_updater.sh` 重启.
+- 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
+- 停止 server 和 updater, 原子替换两个二进制、脚本、运行时文件、配置和服务单元, 执行 `systemctl daemon-reload`, 启用 updater 服务, 然后启动 updater 和 server.
+- 最多等待 30 秒直到两个服务/PID 存活且控制端口与升级端口可建立 TCP 连接, 然后要求两个主 PID 在稳定窗口内保持不变并持续健康 (默认 5 秒, 可用 `BEAMEDGE_HEALTH_STABILITY_SECONDS` 调整), 用于捕获"先监听后崩溃"的程序.
+- force 模式下如果未枚举到 Xilinx PCIe 设备, 启动前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统.
+- 普通模式下替换或健康检查失败时恢复备份文件、updater 二进制和两个服务单元 (重新 `daemon-reload`) 并重启旧服务. 从没有独立 updater 的旧版本升级时会安装 updater 服务; 回滚时停止并移除它, 恢复旧 server 内置升级监听.
 - 将最终状态写入 `beamedge/update_state.json`.
 
 完整升级/降级流程与回滚细节见 [更新流程](update_flow_cn.md).
 
 ### 11.5 升级状态与状态机
 
-`update_status` 返回第 4.6.5 节列出的状态字段. 状态值如下:
+端口 `8081` 的 `update_status` 返回第 11.2 节列出的状态字段. 状态值如下:
 
 | 状态 | 含义 |
 | :--- | :--- |
 | `idle` | 无升级进行中 |
-| `prepared` | 信号处理已停止, 等待在 `8081` 端口上传 |
+| `prepared` | 升级已准备, 等待在 `8081` 端口上传 |
 | `receiving` | 正在接收或续传升级包分块 |
 | `verifying` | 正在执行 SHA-256, 压缩包, 版本和硬件配置校验 |
-| `applying` | 升级脚本已启动, 正在停止/替换/重启服务器 |
-| `success` | 更新后的服务器启动并通过健康检查 |
+| `applying` | apply 脚本已启动, 正在停止/替换/重启 updater 和 server |
+| `success` | 更新后的 updater 和 server 启动并通过稳定窗口健康检查 |
 | `failed` | 准备, 上传或校验失败 |
 | `rolled_back` | 更新后的服务器健康检查失败或替换失败, 已恢复备份版本 |
 

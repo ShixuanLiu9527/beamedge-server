@@ -25,30 +25,30 @@ systemd 模式下如果模板渲染结果与板端现有服务单元不同, 升�
 
 涉及组件:
 
-- `server` 仅在 `configs/server_config.json` 中 `update-port > 0` 且
-  `update-token` 非空时启动升级监听端口.
+- 独立进程 `beamedge-updater` 和 `beamedge-updater.service` 在
+  `configs/server_config.json` 中 `update-port > 0` 且 `update-token` 非空时
+  占用 `8081` 端口, 与 `server` 进程和 `beamedge-server.service` 分离.
 - `server/update/update_manager.*` 将升级包暂存到
   `beamedge/.update/package.tar.gz`, 并维护 `beamedge/update_state.json`.
-- `beamedge/scripts/update/apply_update.sh` 负责校验, 安装, 重启和回滚.
+- `beamedge/scripts/update/apply_update.sh` 负责校验, 安装, 重启和回滚
+  `beamedge-updater` 与 `server`.
 - `beamedge/scripts/update/beamedge-update-tool` 是脚本调用的 C++ 辅助工具, 负责
   SHA-256, JSON 读写与比较, 版本/配置校验和端口查询.
 
 ## 2. 服务器升级/降级流程
 
-### 2.1 在 8080 端口准备
+### 2.1 在 8081 端口准备
 
 1. 客户端获取 `BeamEdge-Server-<version>-aarch64.tar.gz` 以及
    `SHA256SUMS.txt` 中对应的 SHA-256.
-2. 客户端在 `8080` 端口 (默认) 发送 `update_prepare`, 参数
-   `{"token":"<update-token>"}`.
-3. 服务器校验静态 token. 成功后停止所有信号处理: 回收波束形成线程并复位 FPGA
-   ADC/CBUF/FIR/DMA 和 predelay; 将 `state: "prepared"` 写入
+2. 客户端在升级端口 `8081` (默认) 发送 `CONTROL_REQUEST` `update_prepare`,
+   参数 `{"token":"<update-token>"}` (可选 `force`).
+3. 升级进程校验静态 token, 清除暂存文件, 将 `state: "prepared"` 写入
    `update_state.json`, 并返回 `update_port`, `current_version` 和
-   `max_chunk_bytes` (1 MB).
-4. 升级进行中 (`prepared`, `receiving`, `verifying`, `applying`) 时, `8080`
-   端口只接受 `ack`, `get_status`, `update_status`, `update_cancel` 和
-   `get_array_config`, 其他命令返回错误码 `8`. 模型正在上传时拒绝
-   `update_prepare`.
+   `max_chunk_bytes` (1 MB). 上传期间波束形成器保持运行; 应用阶段才停止并重启
+   updater 和 server. 控制端口 `8080` 不处理服务器升级命令.
+4. 上传/应用期间升级控制请求和状态均在 `8081` 提供; 除 `applying` 阶段外允许
+   `update_cancel`.
 
 ### 2.2 在 8081 端口上传
 
@@ -105,9 +105,10 @@ bash ./scripts/update/apply_update.sh --verify \
 
 校验通过后服务器设置 `state: "applying"`, 返回
 `UPDATE_RESULT {"ok":true,"state":"applying",...}`, 然后后台启动
-`apply_update.sh --apply`. 服务器由 systemd 管理时, 升级脚本作为独立临时
-systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止; 手动启动时
-使用 `setsid`/`nohup`. 升级脚本停止旧服务器. 升级脚本的步骤:
+`apply_update.sh --apply`. 服务由 systemd 管理时, apply 脚本作为独立临时
+systemd 单元启动, 避免停止 `beamedge-server.service` 和
+`beamedge-updater.service` 时被一起终止; 手动模式使用 `setsid`/`nohup`.
+apply 脚本停止旧的 server 和 updater. 步骤:
 
 1. 再次校验升级包, 然后解压并校验包内 updater 文件
    (`beamedge/scripts/update/apply_update.sh` 和
@@ -116,68 +117,66 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
    (包括 array config merge) 在本次升级立即生效. 实际执行本次升级的 updater 再持有排他锁
    (`.update/lock`), 防止并发升级.
 2. 判断重启模式:
-   - **systemd 模式**: `beamedge-server.service` 处于活动状态, 使用
-     `systemctl stop/start` 和 `systemctl is-active`.
-   - **手动模式**: 通过 `/run/beamedge.pid` 或匹配 `server --server-config` 的
-     进程启停, 并使用 `scripts/runtime/run_server.sh` (setsid/nohup) 重启,
-     日志写入 `.update/server.log`.
-3. 从包中解压 `beamedge/server`, `beamedge/version.json`,
-   `beamedge/configs/array_config.json`, updater 文件
-   `beamedge/scripts/update/apply_update.sh` 和
-   `beamedge/scripts/update/beamedge-update-tool`,
-   `beamedge/scripts/runtime/run_server.sh`,
-   `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/xdma.ko`,
-   `beamedge/fftw3/` 和 `beamedge/rknpu2/`; force 模式还会解压
-   `beamedge/configs/hardware/fpga_config.json`. 合并生成目标 `array_config.json`
-   (使用包内 `format`/`info`, 保留板端 `beam_forming_array.array` 几何). 将当前文件
-   备份到 `.update/backup-<timestamp>-<from_version>.bak/`; systemd 模式下如果服务单元
-   模板渲染结果与已安装 `/etc/systemd/system/beamedge-server.service` 不同, 也将当前
-   服务单元备份到该目录. 当前正在执行的 apply 脚本后续操作使用备份目录中的 helper,
+   - **systemd 模式**: `beamedge-server.service` 或 `beamedge-updater.service`
+     处于活动状态, 使用 `systemctl stop/start` 和 `systemctl is-active`.
+   - **手动模式**: 通过 `/run/beamedge.pid`、`/run/beamedge-updater.pid` 或匹配
+     进程启停, 并使用 `run_server.sh` / `run_updater.sh` (setsid/nohup) 重启,
+     日志写入 `.update/server.log` / `.update/updater.log`.
+3. 从包中解压 `beamedge/server`, `beamedge/beamedge-updater`,
+   `beamedge/version.json`, `beamedge/configs/array_config.json`, updater 文件、
+   `scripts/runtime/run_server.sh`, `run_updater.sh`、两个服务单元模板、
+   `xdma.ko`, `fftw3/` 和 `rknpu2/`; force 模式还会解压
+   `beamedge/configs/hardware/fpga_config.json`. 合并生成目标 `array_config.json`.
+   备份当前二进制、脚本、配置、库以及发生变化的服务单元到
+   `.update/backup-<timestamp>-<from_version>.bak/`. 校验脚本语法、helper/updater
+   的 `--help` 以及两个服务模板渲染结果. 当前正在执行的 apply 脚本后续操作使用备份目录中的 helper,
    避免替换 helper 影响本次事务. 解压后校验 `run_server.sh` 的 bash 语法和 helper
    可执行, 并校验服务单元模板能正常渲染.
-4. 停止正在运行的服务器.
-5. 原子替换 `beamedge/server`, `beamedge/version.json`, 两个 updater 文件,
-   `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 和合并后的
-   `configs/array_config.json` (force 模式还包括 `configs/hardware/fpga_config.json`;
-   文件先写到 `.update/` 下的临时文件再 `mv`, 目录先完整复制到临时目录再替换);
-   不修改其他文件.
-6. systemd 模式下如果服务单元需要刷新, 用临时文件原子替换
-   `/etc/systemd/system/beamedge-server.service` 并执行 `systemctl daemon-reload`;
-   内容相同则跳过, 不执行 `systemctl enable/disable`, 也不改动 drop-in.
+4. 停止正在运行的 server 和 updater.
+5. 原子替换两个二进制、`beamedge/version.json`、updater 文件和脚本、
+   `scripts/runtime/run_server.sh`, `run_updater.sh`, `xdma.ko`, `fftw3/`,
+   `rknpu2/` 和合并后的 `configs/array_config.json` (force 模式还包括
+   `configs/hardware/fpga_config.json`; 文件先写到 `.update/` 下的临时文件再 `mv`,
+   目录先完整复制到临时目录再替换).
+6. systemd 模式下原子替换发生变化的 `beamedge-server.service` /
+   `beamedge-updater.service`, 执行 `systemctl daemon-reload`; 安装或首次引入
+   updater 时启用 `beamedge-updater.service`; 不改动 drop-in.
 7. force 模式下如果未枚举到 Xilinx PCIe 设备, 启动服务器前尝试
    `echo 1 > /sys/bus/pci/rescan`.
-8. 启动服务器并最多等待 20 秒进行健康检查: 服务/PID 必须存活, 且
-   `configs/server_config.json` 中的控制端口可以建立 TCP 连接.
+8. 启动 updater 和 server, 最多等待 30 秒直到两个服务/PID 存活且控制端口
+   (`8080`) 与升级端口 (`8081`) 都可建立 TCP 连接; 随后要求两个主 PID 在稳定
+   窗口 (默认 5 秒, 可用 `BEAMEDGE_HEALTH_STABILITY_SECONDS` 调整) 内保持不变并
+   持续健康, 用于捕获"先监听后崩溃"的程序.
 9. 成功后写入 `state: "success"`, 删除暂存的升级包和元数据, 清理临时文件, 并在
    `.update/` 下只保留最近的两个 `.bak` 备份目录.
-10. 健康检查失败 (或替换失败) 时, 普通模式恢复备份文件和服务单元并再次
-    `systemctl daemon-reload`, 重启备份版本, 写入 `state: "rolled_back"`
-    (若备份版本也无法启动则为 `failed`). force 模式保留已安装文件; 如果 PCIe 仍无法枚举
-    或健康检查失败, 写入 `state: "success"` 和重启提示, 并在
-    `beamedge-server.service` 已启用时重启系统, 重启后更新后的服务器自动启动.
+10. 健康检查失败 (或替换失败) 时, 普通模式恢复备份的 server/updater 二进制、
+    文件和服务单元并再次执行 `systemctl daemon-reload`, 重启备份服务, 写入
+    `state: "rolled_back"` (若备份版本也无法启动则为 `failed`). 从没有独立 updater
+    的旧版本升级时会安装 updater; 回滚时停止并移除它, 恢复旧 server 内置升级监听.
+    force 模式保留已安装文件; 如果 PCIe 仍无法枚举或健康检查失败, 写入
+    `state: "success"` 和重启提示, 并在 `beamedge-server.service` 已启用时重启系统.
 
 ### 2.5 查询状态
 
-触发升级后重新连接 `8080` 端口, 周期调用 `update_status` (无需 token) 直到
-进入终态. 返回字段包括 `state`, `from_version`, `to_version`,
+触发升级后重新连接 `8081` 端口, 周期发送 `update_status` 控制请求 (无需 token)
+直到进入终态. 返回字段包括 `state`, `from_version`, `to_version`,
 `current_version`, `message` 和 `updated_at`. `ack.server_version` 与
-`get_status.server_version` 表示当前运行版本,
-`get_status.update_state` 表示当前升级状态.
+`get_status.server_version` 表示当前运行版本.
 
 ### 2.6 状态机
 
 | 状态 | 含义 |
 | :--- | :--- |
 | `idle` | 无升级进行中 |
-| `prepared` | 信号处理已停止, 等待在 `8081` 端口上传 |
+| `prepared` | 升级已准备, 等待在 `8081` 端口上传 |
 | `receiving` | 正在接收或续传升级包分块 |
 | `verifying` | 正在执行 SHA-256, 压缩包, 版本和硬件配置校验 |
-| `applying` | 升级脚本已启动, 正在停止/替换/重启服务器 |
-| `success` | 更新后的服务器启动并通过健康检查 |
+| `applying` | apply 脚本已启动, 正在停止/替换/重启 updater 和 server |
+| `success` | 更新后的 updater 和 server 启动并通过稳定窗口健康检查 |
 | `failed` | 准备, 上传或校验失败 |
 | `rolled_back` | 更新后的服务器健康检查失败或替换失败, 已恢复备份版本 |
 
-`update_state.json` 会跨重启保留, 因此重启后的服务器也能通过 `update_status`
+`update_state.json` 会跨重启保留, 因此重启后的 updater 也能通过 `update_status`
 读到状态. 状态文件包含 `state`, `from_version`, `to_version`, `message` 和
 `updated_at`.
 
@@ -204,8 +203,7 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
 
 ## 4. 模型更新流程 (端口 8080)
 
-模型更新是 `8080` 端口上的控制命令, 独立于服务器升级, 要求 `params.token`,
-并在服务器升级进行中被拒绝.
+模型更新是 `8080` 端口上的控制命令, 独立于服务器升级, 要求 `params.token`.
 
 1. `model_update_begin`, 参数
    `{"token":"...","size":"<bytes>","sha256":"<64 hex>"}`. 大小必须非零且
@@ -252,7 +250,7 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
 - 认证使用 `configs/server_config.json` 中的静态 token (`update-token`),
   服务器升级, 模型更新以及 `update_prepare` / `update_cancel` 共用. 发布包
   默认 token 为 `beamedge-update`, 部署前请在板端和客户端修改. token 为空时
-  升级命令和升级监听端口均禁用.
+  独立升级服务无法启动, 升级命令不可用.
 - 完整性只使用 SHA-256, 不加密也不使用包签名; 客户端在 `UPDATE_HELLO` 中
   传入期望校验值 (来自 `SHA256SUMS.txt`), 服务器/升级脚本在安装前校验.
 - token 缺失或错误返回错误码 `7` (`unauthorized`); 升级进行中被阻止的命令
@@ -267,12 +265,14 @@ systemd 单元启动, 避免停止 `beamedge-server.service` 时被一起终止;
 | `configs/array_config.json` | 可通过控制指令更新的阵列几何 |
 | `configs/fir_config.json` | 可通过控制指令更新的 FIR 长度 (2 的幂) |
 | `configs/rknn_config.json` | 模型更新使用的模型路径 |
+| `server/update/updater_main.cpp` | 独立升级进程 (`beamedge-updater`) 入口 |
 | `server/update/update_manager.*` | 上传暂存, 续传与状态机 |
-| `server/update/update_server.*` | `8081` 端口升级协议服务 |
+| `server/update/update_server.*` | `8081` 端口升级控制与上传协议服务 |
 | `server/update/sha256.*` | SHA-256 实现 |
-| `server/server_core.cpp` | 控制命令与 `update_prepare` 停机逻辑 |
-| `scripts/runtime/update/apply_update.sh` | 校验, 安装与回滚编排脚本 |
-| `tools/update-tool/` | C++ 辅助工具, 拆分为 CLI/package/file/version/state 模块 (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`); 共享 `tools/common/arg_parser.*` |
+| `server/server_core.cpp` | 波束形成服务器控制命令 (端口 8080) |
+| `scripts/runtime/update/apply_update.sh` | server + updater 校验, 安装与回滚编排脚本 |
+| `scripts/runtime/runtime/run_updater.sh` | 手动/systemd 升级服务启动脚本 |
+| `tools/update-tool/` | C++ 辅助工具, 拆分为 CLI/package/file/version/state 模块 (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`, `get-update-port`); 共享 `tools/common/arg_parser.*` |
 | `beamedge/version.json` | 发布包内的版本信息 |
 | `beamedge/update_state.json` | 板端持久化的升级状态 |
 | `docs/protocol_cmd_cn.md` | 线协议与命令参考 |

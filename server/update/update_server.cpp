@@ -3,6 +3,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include "logger/log_manager.h"
+#include "server/net/control_worker.h"
 #include "server/update/update_server.h"
 
 #define UPDATE_LOG(level) _LOG(this->logger_ ? this->logger_ : spdlog::default_logger(), level)
@@ -40,11 +41,39 @@ namespace
         }
         return false;
     }
+
+    bool GetForceFlag(const nlohmann::json &json_data, bool *value)
+    {
+        *value = false;
+        if (!json_data.contains("force"))
+            return true;
+        const nlohmann::json &force = json_data["force"];
+        if (force.is_boolean())
+        {
+            *value = force.get<bool>();
+            return true;
+        }
+        if (force.is_string())
+        {
+            const std::string text = force.get<std::string>();
+            if (text == "1" || text == "true")
+            {
+                *value = true;
+                return true;
+            }
+            if (text == "0" || text == "false")
+            {
+                *value = false;
+                return true;
+            }
+        }
+        return false;
+    }
 }
 
 beamedge::update::UpdateServer::UpdateServer(uint16_t port,
-                                          std::shared_ptr<UpdateManager> manager,
-                                          std::shared_ptr<spdlog::logger> logger)
+                                             std::shared_ptr<UpdateManager> manager,
+                                             std::shared_ptr<spdlog::logger> logger)
     : port_(port),
       manager_(std::move(manager)),
       logger_(std::move(logger)),
@@ -161,8 +190,8 @@ bool beamedge::update::UpdateServer::ReadExact(Tcp::socket &socket, uint8_t *dat
 }
 
 bool beamedge::update::UpdateServer::ReadFrame(Tcp::socket &socket,
-                                            net::FrameHeader *header,
-                                            std::vector<uint8_t> *payload)
+                                               net::FrameHeader *header,
+                                               std::vector<uint8_t> *payload)
 {
     std::array<uint8_t, net::FRAME_HEADER_SIZE> header_bytes{};
     if (!this->ReadExact(socket, header_bytes.data(), header_bytes.size()))
@@ -185,9 +214,9 @@ bool beamedge::update::UpdateServer::ReadFrame(Tcp::socket &socket,
 }
 
 bool beamedge::update::UpdateServer::WriteJson(Tcp::socket &socket,
-                                            net::MessageType type,
-                                            uint32_t request_id,
-                                            const nlohmann::json &json)
+                                               net::MessageType type,
+                                               uint32_t request_id,
+                                               const nlohmann::json &json)
 {
     const std::string payload = json.dump();
     net::FrameHeader header;
@@ -226,6 +255,114 @@ bool beamedge::update::UpdateServer::WriteJson(Tcp::socket &socket,
     return true;
 }
 
+bool beamedge::update::UpdateServer::HandleControlRequest(Tcp::socket &socket,
+                                                          const net::FrameHeader &header,
+                                                          const std::vector<uint8_t> &payload)
+{
+    using beamedge::net::ControlError;
+    const auto send_response = [this, &socket, header](bool ok,
+                                                       const std::string &cmd,
+                                                       int error,
+                                                       const std::string &info,
+                                                       const nlohmann::json &params)
+    {
+        nlohmann::json json_data;
+        json_data["ok"] = ok;
+        json_data["cmd"] = cmd;
+        json_data["error"] = error;
+        json_data["info"] = info;
+        json_data["params"] = params.is_object() ? params : nlohmann::json::object();
+        return this->WriteJson(socket, net::MessageType::CONTROL_RESPONSE, header.request_id, json_data);
+    };
+
+    nlohmann::json request;
+    try
+    {
+        request = nlohmann::json::parse(payload.begin(), payload.end());
+    }
+    catch (...)
+    {
+        send_response(false, "invalid", static_cast<int>(ControlError::INVALID_JSON),
+                      "invalid JSON payload", nlohmann::json::object());
+        return false;
+    }
+    if (!request.is_object() || !request.contains("cmd") || !request["cmd"].is_string())
+    {
+        send_response(false, "invalid", static_cast<int>(ControlError::INVALID_JSON),
+                      "missing string cmd", nlohmann::json::object());
+        return false;
+    }
+    const std::string cmd = request["cmd"].get<std::string>();
+    nlohmann::json params = nlohmann::json::object();
+    if (request.contains("params"))
+    {
+        if (!request["params"].is_object())
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::INVALID_PARAMS),
+                          "params must be an object", nlohmann::json::object());
+            return false;
+        }
+        params = request["params"];
+    }
+
+    if (cmd == "update_status")
+    {
+        send_response(true, cmd, static_cast<int>(ControlError::OK), "",
+                      this->manager_->StatusJson());
+        return true;
+    }
+    if (cmd == "update_prepare" || cmd == "update_cancel")
+    {
+        std::string token;
+        if (!GetString(params, "token", &token) || !this->manager_->CheckToken(token))
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::UNAUTHORIZED),
+                          "invalid update token", nlohmann::json::object());
+            return false;
+        }
+        std::string error;
+        if (cmd == "update_prepare")
+        {
+            bool force = false;
+            if (!GetForceFlag(params, &force))
+            {
+                send_response(false, cmd, static_cast<int>(ControlError::INVALID_PARAMS),
+                              "invalid force", nlohmann::json::object());
+                return false;
+            }
+            if (!this->manager_->Prepare(token, force, &error))
+            {
+                const int code = error == "update is already applying"
+                                     ? static_cast<int>(ControlError::UPDATING)
+                                     : static_cast<int>(ControlError::INTERNAL);
+                send_response(false, cmd, code, error, nlohmann::json::object());
+                return false;
+            }
+            nlohmann::json result;
+            result["update_port"] = std::to_string(this->manager_->UpdatePort());
+            result["current_version"] = this->manager_->CurrentVersion();
+            result["max_chunk_bytes"] = std::to_string(UpdateManager::CHUNK_SIZE);
+            send_response(true, cmd, static_cast<int>(ControlError::OK), "", result);
+            return true;
+        }
+        if (!this->manager_->Cancel(token, &error))
+        {
+            const int code = error == "update is already applying"
+                                 ? static_cast<int>(ControlError::UPDATING)
+                                 : static_cast<int>(ControlError::INTERNAL);
+            send_response(false, cmd, code, error, nlohmann::json::object());
+            return false;
+        }
+        nlohmann::json result;
+        result["state"] = "idle";
+        send_response(true, cmd, static_cast<int>(ControlError::OK), "", result);
+        return true;
+    }
+    send_response(false, cmd, static_cast<int>(ControlError::UNKNOWN_COMMAND),
+                  "unknown command", nlohmann::json::object());
+    return false;
+}
+
 void beamedge::update::UpdateServer::HandleConnection(Tcp::socket socket)
 {
     asio::error_code ec;
@@ -252,6 +389,11 @@ void beamedge::update::UpdateServer::HandleConnection(Tcp::socket socket)
     std::vector<uint8_t> payload;
     if (!this->ReadFrame(socket, &header, &payload))
         return;
+    if (header.type == net::MessageType::CONTROL_REQUEST)
+    {
+        this->HandleControlRequest(socket, header, payload);
+        return;
+    }
     if (header.type != net::MessageType::UPDATE_HELLO)
     {
         send_result(false, {{"state", "failed"}, {"error", "unexpected_frame"}, {"info", "expected UPDATE_HELLO"}});
@@ -332,8 +474,7 @@ void beamedge::update::UpdateServer::HandleConnection(Tcp::socket socket)
             UPDATE_LOG(V_INFO) << "[update] package accepted, updater starting";
             return;
         }
-        send_result(false, {{"state", "failed"}, {"error", "unexpected_frame"},
-                            {"info", "expected UPDATE_CHUNK or UPDATE_FINISH"}});
+        send_result(false, {{"state", "failed"}, {"error", "unexpected_frame"}, {"info", "expected UPDATE_CHUNK or UPDATE_FINISH"}});
         return;
     }
 }

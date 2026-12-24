@@ -22,11 +22,14 @@ scripts/
 │   └── create_run_dir.sh       # 生成 beamedge/ 运行目录
 ├── runtime/                    # 拷贝到 beamedge/scripts/ 的板端脚本树
 │   ├── runtime/run_server.sh
+│   ├── runtime/run_updater.sh
 │   ├── setup/
 │   │   ├── setup_all.sh
 │   │   ├── net_config.sh
 │   │   ├── setup_dhcp.sh
-│   │   └── install_server_service.sh
+│   │   ├── install_server_service.sh
+│   │   ├── beamedge-server.service.template
+│   │   └── beamedge-updater.service.template
 │   ├── debug/mount_xdma.sh
 │   └── update/apply_update.sh
 ├── package_release.sh          # 生成发布 tar 包
@@ -228,6 +231,7 @@ Pre-checkin 按需触发:
 precheckin
 precheckin --package
 precheckin --skip-test
+precheckin --skip-all
 precheckin --docs-only
 precheckin --skip-test --package
 ```
@@ -236,7 +240,7 @@ precheckin --skip-test --package
 `--package` 才会继续生成 `beamedge/` 目录, `dist/BeamEdge-Server-<version>-aarch64.tar.gz`
 和 `SHA256SUMS.txt`, 并上传为 workflow artifact.
 
-`--skip-test` 会作为 `skip_test` 传给 workflow, 不改变行为.
+`--skip-test` 会跳过 host 运行时冒烟测试 (core 工具测试, updater 编译/`--help`, 网络测试和 update-tool 测试), 仍执行交叉编译构建. `--skip-all` 跳过构建, 测试和打包, 只上报 Pre-checkin 状态/检查结果.
 
 `--docs-only` 会跳过编译: 检查相对 `origin/main` 的 diff, 只有所有改动都在
 `docs/` 下或根目录 `VERSION` 文件时才通过; 否则运行失败并上报失败状态.
@@ -262,8 +266,9 @@ bash ./precheckin.sh --push
 # 同时生成并上传发布包
 bash ./precheckin.sh --package
 
-# 保留参数也可以传入
-bash ./precheckin.sh --skip-test --docs-only
+# 跳过运行时测试 / 仅状态检查
+bash ./precheckin.sh --skip-test
+bash ./precheckin.sh --skip-all
 ```
 
 workflow 使用与发布流程相同的工具链和 `scripts/package_release.sh`, 但不校验

@@ -30,33 +30,33 @@ tree, so the same archive can also be used for a fresh installation.
 
 Components involved:
 
-- `server` starts the update listener only when `update-port > 0` and
-  `update-token` is non-empty in `configs/server_config.json`.
+- The standalone `beamedge-updater` process and `beamedge-updater.service` own
+  port `8081` when `update-port > 0` and `update-token` is non-empty in
+  `configs/server_config.json`; they are independent from the `server` process
+  and `beamedge-server.service`.
 - `server/update/update_manager.*` receives the package into
   `beamedge/.update/package.tar.gz` and tracks `beamedge/update_state.json`.
 - `beamedge/scripts/update/apply_update.sh` verifies, installs, restarts and
-  rolls back.
+  rolls back both `beamedge-updater` and `server`.
 - `beamedge/scripts/update/beamedge-update-tool` is the C++ helper used by the
   script for SHA-256, JSON parsing/writing, version/config checks and port
   lookup.
 
 ## 2. Server Upgrade / Downgrade Flow
 
-### 2.1 Prepare on port 8080
+### 2.1 Prepare on port 8081
 
 1. The client obtains `BeamEdge-Server-<version>-aarch64.tar.gz` and the matching
    SHA-256 from `SHA256SUMS.txt`.
-2. The client sends `update_prepare` on port `8080` (default) with
-   `{"token":"<update-token>"}`.
-3. The server checks the static token. On success it stops all signal
-   processing: beamformer threads are joined and FPGA ADC/CBUF/FIR/DMA and
-   predelay are reset. It writes `state: "prepared"` to `update_state.json`
-   and replies with `update_port`, `current_version` and `max_chunk_bytes`
-   (1 MB).
-4. While an update is active (`prepared`, `receiving`, `verifying`,
-   `applying`), only `ack`, `get_status`, `update_status`, `update_cancel` and
-   `get_array_config` are accepted on port `8080`; other commands return error
-   `8`. `update_prepare` is rejected while a model upload is active.
+2. The client sends a `CONTROL_REQUEST` for `update_prepare` on the updater port
+   `8081` (default) with `{"token":"<update-token>"}` (optional `force`).
+3. The updater checks the static token, clears staging files, writes
+   `state: "prepared"` to `update_state.json`, and replies with `update_port`,
+   `current_version` and `max_chunk_bytes` (1 MB). The beamformer keeps running
+   during upload; the apply step stops and restarts both services. Port `8080`
+   does not handle server update commands.
+4. While an upload/apply is active, update control requests and status are
+   available on port `8081`; `update_cancel` is allowed except while applying.
 
 ### 2.2 Upload on port 8081
 
@@ -122,10 +122,10 @@ message and returns `UPDATE_RESULT {"ok":false,...}`. The client can call
 
 If verification passes, the server sets `state: "applying"`, returns
 `UPDATE_RESULT {"ok":true,"state":"applying",...}`, and starts
-`apply_update.sh --apply` detached. When the server runs under systemd the
-updater is launched as a separate transient unit so stopping
-`beamedge-server.service` does not kill it; manual starts use `setsid`/`nohup`.
-The running server then exits as the updater stops it. The updater:
+`apply_update.sh --apply` detached. When the services run under systemd the
+apply helper is launched as a separate transient unit so stopping
+`beamedge-server.service` and `beamedge-updater.service` does not kill it;
+manual starts use `setsid`/`nohup`. The apply helper:
 
 1. Re-verifies the package, then extracts and validates the package updater
    files (`beamedge/scripts/update/apply_update.sh` and
@@ -141,55 +141,52 @@ The running server then exits as the updater stops it. The updater:
      `server --server-config` process, and restarts with
      `scripts/runtime/run_server.sh` (setsid/nohup), logging to
      `.update/server.log`.
-3. Extracts `beamedge/server`, `beamedge/version.json`,
-   `beamedge/configs/array_config.json`, the updater files
-   `beamedge/scripts/update/apply_update.sh` and
+3. Extracts `beamedge/server`, `beamedge/beamedge-updater`,
+   `beamedge/version.json`, `beamedge/configs/array_config.json`, the updater
+   files `beamedge/scripts/update/apply_update.sh` and
    `beamedge/scripts/update/beamedge-update-tool`,
-   `beamedge/scripts/runtime/run_server.sh`,
-   `beamedge/scripts/setup/beamedge-server.service.template`, `xdma.ko`,
-   `beamedge/fftw3/` and `beamedge/rknpu2/` from the package and, in force
-   mode, also `beamedge/configs/hardware/fpga_config.json`. It prepares the
-   merged `array_config.json` with the package `format`/`info` and the
-   installed `beam_forming_array.array` geometry. Current files are backed up
-   into `.update/backup-<timestamp>-<from_version>.bak/`; in systemd mode, if
-   the rendered service unit differs from the installed
-   `/etc/systemd/system/beamedge-server.service`, the installed unit is also
-   backed up there. The backup copy of the helper is used for the remainder of the
-   running apply script so replacing the helper does not affect the current
-   transaction. The extracted `run_server.sh` is checked with `bash -n`, the
-   helper is checked by running `--help`, and the service unit template is
-   checked by rendering it.
-4. Stops the running server.
-5. Atomically replaces `beamedge/server`, `beamedge/version.json`, the two
-   updater files, `scripts/runtime/run_server.sh`, `xdma.ko`, `fftw3/`,
-   `rknpu2/` and the merged `configs/array_config.json` (and
-   `configs/hardware/fpga_config.json` in force mode) using temporary
-   files/directories in `.update/`; no other file is touched.
-6. In systemd mode, if the service unit needs refreshing, atomically replaces
-   `/etc/systemd/system/beamedge-server.service` via a temporary file in
-   `/etc/systemd/system/` and runs `systemctl daemon-reload`. Identical units
-   are skipped; `systemctl enable/disable` is not run and drop-ins are not
-   modified.
+   `beamedge/scripts/runtime/run_server.sh`, `run_updater.sh`,
+   `beamedge/scripts/setup/beamedge-server.service.template`,
+   `beamedge-updater.service.template`, `xdma.ko`, `beamedge/fftw3/` and
+   `beamedge/rknpu2/` from the package and, in force mode, also
+   `beamedge/configs/hardware/fpga_config.json`. It prepares the merged
+   `array_config.json` and backs up the current binaries, scripts, configs,
+   libraries and changed service units into `.update/backup-<timestamp>-<from_version>.bak/`.
+   The extracted `run_server.sh`/`run_updater.sh` are checked with `bash -n`,
+   the helper and updater binary are checked by running `--help`, and both
+   service templates are checked by rendering them.
+4. Stops both the server and updater services/processes.
+5. Atomically replaces both binaries, `version.json`, updater files, runtime
+   scripts, `xdma.ko`, `fftw3/`, `rknpu2/` and the merged
+   `configs/array_config.json` (and `configs/hardware/fpga_config.json` in
+   force mode) using temporary files/directories in `.update/`.
+6. In systemd mode, atomically replaces changed service units for
+   `beamedge-server.service` and `beamedge-updater.service`, runs
+   `systemctl daemon-reload`, and enables the updater service when installing
+   or upgrading it. Identical units are skipped; drop-ins are not modified.
 7. In force mode, if no Xilinx PCIe device is enumerated, tries
    `echo 1 > /sys/bus/pci/rescan` before starting the server.
-8. Starts the server and waits up to 20 seconds for health: the service/PID
-   must be alive and the control port from `configs/server_config.json` must
-   accept a TCP connection.
+8. Starts the updater and server, waits up to 30 seconds until both are
+   alive and both the control port (`8080`) and update port (`8081`) accept TCP
+   connections, then requires both main PIDs to stay alive and unchanged for a
+   stability window (default 5 seconds, `BEAMEDGE_HEALTH_STABILITY_SECONDS`).
 9. On success, writes `state: "success"`, removes the staged package and
    metadata, cleans up temporary files, and retains only the two most recent
    `.bak` backup directories under `.update/`.
 10. On health-check failure (or replacement failure), normal mode restores the
-    backed-up files and service unit (reloading systemd), and restarts the backed-up
-    version, writing `state: "rolled_back"` (or `failed` if the server cannot
-    be started). Force mode keeps the installed files; if PCIe cannot be enumerated
-    or health fails, it writes `state: "success"` with a reboot message and
-    reboots when `beamedge-server.service` is enabled; the updated server starts
-    after boot.
+    backed-up server and updater binaries, files and service units (reloading
+    systemd), restarts the backed-up services, and writes `state: "rolled_back"`
+    (or `failed` if they cannot be started). Upgrading from a release without
+    the standalone updater installs it; rollback removes it and restores the
+    old server's embedded update listener. Force mode keeps the installed files;
+    if PCIe cannot be enumerated or health fails, it writes `state: "success"`
+    with a reboot message and reboots when `beamedge-server.service` is enabled.
 
 ### 2.5 Query status
 
-After the update is triggered, reconnect to port `8080` and call
-`update_status` (no token required) periodically until the state is terminal.
+After the update is triggered, reconnect to port `8081` and send an
+`update_status` control request (no token required) periodically until the
+state is terminal.
 The response fields are `state`, `from_version`, `to_version`,
 `current_version`, `message` and `updated_at`. `ack.server_version` and
 `get_status.server_version` report the running version, and
@@ -200,7 +197,7 @@ The response fields are `state`, `from_version`, `to_version`,
 | State | Meaning |
 | :--- | :--- |
 | `idle` | No update in progress |
-| `prepared` | Signal processing stopped; waiting for upload on port `8081` |
+| `prepared` | Update prepared; waiting for upload on port `8081` |
 | `receiving` | Receiving or resuming package chunks |
 | `verifying` | Running SHA-256, archive, version and hardware-config checks |
 | `applying` | Updater launched; stopping/replacing/restarting server |
@@ -292,7 +289,7 @@ range (`fir_length`, `fir_min_length`, `fir_max_length`).
   (`update-token`), shared by server updates, model updates and
   `update_prepare` / `update_cancel`. The default in the shipped config is
   `beamedge-update`; change it on the board and in the client before deployment.
-  An empty token disables update commands and the update listener.
+  An empty token prevents the standalone updater from starting and disables update commands.
 - Integrity is SHA-256 only. The package is not encrypted or signed; the
   client supplies the expected checksum from `SHA256SUMS.txt` inside
   `UPDATE_HELLO`, and the server/upgrader verifies it before installing.
@@ -308,12 +305,14 @@ range (`fir_length`, `fir_min_length`, `fir_max_length`).
 | `configs/array_config.json` | Runtime-updatable array geometry |
 | `configs/fir_config.json` | Runtime-updatable FIR filter length (power of two) |
 | `configs/rknn_config.json` | Model path for model updates |
+| `server/update/updater_main.cpp` | Standalone updater process (`beamedge-updater`) entry point |
 | `server/update/update_manager.*` | Upload staging, resume, state machine |
-| `server/update/update_server.*` | Port `8081` update protocol server |
+| `server/update/update_server.*` | Port `8081` update control + upload protocol server |
 | `server/update/sha256.*` | SHA-256 implementation |
-| `server/server_core.cpp` | Control commands and signal stop on prepare |
-| `scripts/runtime/update/apply_update.sh` | Verification and apply/rollback orchestration |
-| `tools/update-tool/` | C++ helper split into CLI/package/file/version/state modules (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`); shared `tools/common/arg_parser.*` |
+| `server/server_core.cpp` | Beamforming server control commands (port 8080) |
+| `scripts/runtime/update/apply_update.sh` | Verification and apply/rollback orchestration for server + updater |
+| `scripts/runtime/runtime/run_updater.sh` | Manual/systemd updater startup script |
+| `tools/update-tool/` | C++ helper split into CLI/package/file/version/state modules (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`, `get-update-port`); shared `tools/common/arg_parser.*` |
 | `beamedge/version.json` | Release metadata in the package |
 | `beamedge/update_state.json` | Persistent update state on the board |
 | `docs/protocol_cmd.md` | Wire protocol and command reference |
