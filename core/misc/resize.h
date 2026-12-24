@@ -17,7 +17,7 @@ namespace beamedge
 
     /** @brief Resize an Eigen matrix/vector only when its dimensions differ. */
     template <typename Derived>
-    inline void ResizeIfNeeded(Eigen::MatrixBase<Derived> &matrix, Eigen::Index rows, Eigen::Index cols)
+    inline void ResizeIfNeeded(Derived &matrix, Eigen::Index rows, Eigen::Index cols)
     {
         if (matrix.rows() != rows || matrix.cols() != cols)
             matrix.resize(rows, cols);
