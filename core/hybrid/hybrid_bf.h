@@ -92,20 +92,20 @@ namespace beamedge
         bool inference_pending = false; /* protected by mut_inference_wait */
 
         /* Scan */
-        std::mutex mut_scan_opt;                                     /* Scan mutex lock */
-        std::vector<double> scan_alt, scan_az;                       /* controlled by mut_scan_opt */
-        int scan_points_in_hemisphere;                               /* controlled by mut_scan_opt */
-        double scan_wave_velocity, scan_alt_min;                     /* controlled by mut_scan_opt */
-        bool scan_use_mvdr_dl;                                       /* controlled by mut_scan_opt */
-        ScanTaperType scan_taper_type;                               /* controlled by mut_scan_opt */
-        double scan_taper_sidelobe_db;                               /* controlled by mut_scan_opt */
-        ScanWeighting scan_weighting;                                /* controlled by mut_scan_opt */
-        std::atomic<uint64_t> scan_generation{0};                    /* incremented when a new scan frame snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
-        std::atomic<uint64_t> scan_options_generation{0};            /* incremented when points/alt_min/wave velocity change */
-        std::mutex mut_scan_snapshot;                                /* protects scan_snapshot */
-        std::shared_ptr<const ScanFrameSnapshot> scan_snapshot;      /* published scan frame for the scan thread */
-        std::mutex mut_scan_wait;                                    /* Scan wait mutex [controlled by scan_cv] */
-        std::condition_variable scan_cv;                             /* Scan condition var, controlled by mut_scan_wait */
+        std::mutex mut_scan_opt;                                /* Scan mutex lock */
+        std::vector<double> scan_alt, scan_az;                  /* controlled by mut_scan_opt */
+        int scan_points_in_hemisphere;                          /* controlled by mut_scan_opt */
+        double scan_wave_velocity, scan_alt_min;                /* controlled by mut_scan_opt */
+        bool scan_use_mvdr_dl;                                  /* controlled by mut_scan_opt */
+        ScanTaperType scan_taper_type;                          /* controlled by mut_scan_opt */
+        double scan_taper_sidelobe_db;                          /* controlled by mut_scan_opt */
+        ScanWeighting scan_weighting;                           /* controlled by mut_scan_opt */
+        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
+        std::atomic<uint64_t> scan_options_generation{0};       /* incremented when points/alt_min/wave velocity change */
+        std::mutex mut_scan_snapshot;                           /* protects scan_snapshot */
+        std::shared_ptr<const ScanFrameSnapshot> scan_snapshot; /* published scan frame for the scan thread */
+        std::mutex mut_scan_wait;                               /* Scan wait mutex [controlled by scan_cv] */
+        std::condition_variable scan_cv;                        /* Scan condition var, controlled by mut_scan_wait */
 
         /* Circular buffer interrupt */
         std::mutex mut_queue;                           /* Array signal queue mutex */

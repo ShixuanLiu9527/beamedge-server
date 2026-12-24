@@ -41,17 +41,17 @@ namespace beamedge
      */
     struct ScanSpectrumSnapshot
     {
-        Eigen::MatrixXcd spectrum;  /* M x spectrum_col_count, columns start at spectrum_first_bin */
-        int first_bin_index = 0;    /* Global FFT bin index of scan band bin 0 */
-        int spectrum_first_bin = 0; /* Global FFT bin index of spectrum.col(0) */
-        int frequency_count = 0;    /* Number of scan band bins */
-        int fft_bin_count = 0;      /* Total one-sided FFT bin count, N / 2 + 1 */
-        double fs = 0.0;            /* Sampling frequency at snapshot time */
-        double alpha = 0.0;         /* Covariance EWMA coefficient */
-        double alpha_1 = 0.0;       /* 1 - alpha */
-        double adjacent = 0.0;      /* Frequency-smoothing center weight */
-        double adjacent_1 = 0.0;    /* Frequency-smoothing side weight */
-        uint64_t epoch = 0;         /* Covariance update epoch */
+        Eigen::MatrixXcd spectrum;     /* M x spectrum_col_count, columns start at spectrum_first_bin */
+        int first_bin_index = 0;       /* Global FFT bin index of scan band bin 0 */
+        int spectrum_first_bin = 0;    /* Global FFT bin index of spectrum.col(0) */
+        int frequency_count = 0;       /* Number of scan band bins */
+        int fft_bin_count = 0;         /* Total one-sided FFT bin count, N / 2 + 1 */
+        double fs = 0.0;               /* Sampling frequency at snapshot time */
+        double alpha = 0.0;            /* Covariance EWMA coefficient */
+        double alpha_1 = 0.0;          /* 1 - alpha */
+        double adjacent = 0.0;         /* Frequency-smoothing center weight */
+        double adjacent_1 = 0.0;       /* Frequency-smoothing side weight */
+        uint64_t epoch = 0;            /* Covariance update epoch */
         uint64_t state_generation = 0; /* Covariance reset/fitting-parameter generation */
     };
 
@@ -143,10 +143,10 @@ namespace beamedge
         Eigen::VectorXd scan_cache_freq_list;               /* Cache key: in-band frequency list, controlled by mut_scan */
         uint64_t scan_weight_generation = 0;                /* Incremented when scan_weight_cache is rebuilt, controlled by mut_scan */
 
-        uint64_t covariance_update_epoch = 0;        /* Incremented after every UpdateCovarianceMatrix(), algorithm thread only */
-        uint64_t covariance_state_generation = 0;    /* Incremented on covariance reset / fitting parameter change, algorithm thread only */
-        CbfScanAccumulator cbf_scan_accumulator;     /* Incremental CBF scan power state, scan thread only */
-        BeamFormingArray array;                      /* beamforming array (also provides scan geometry) */
+        uint64_t covariance_update_epoch = 0;                    /* Incremented after every UpdateCovarianceMatrix(), algorithm thread only */
+        uint64_t covariance_state_generation = 0;                /* Incremented on covariance reset / fitting parameter change, algorithm thread only */
+        CbfScanAccumulator cbf_scan_accumulator;                 /* Incremental CBF scan power state, scan thread only */
+        BeamFormingArray array;                                  /* beamforming array (also provides scan geometry) */
         Eigen::MatrixXcd snap_signal_matrix_freq_domain;         /* Size: (M) x (N / 2 + 1) */
         Eigen::MatrixXcd steering_vectors;                       /* Size: (M) x (N / 2 + 1) */
         Eigen::MatrixXcd result_weight_vectors;                  /* Size: (M) x (N / 2 + 1) */

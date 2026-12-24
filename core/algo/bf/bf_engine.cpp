@@ -200,7 +200,7 @@ void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
     RUNTIME_CHECK(!this->is_signal_empty, "bf", "Signal is empty.");
     this->array.GetArraySignalMatrix(&this->snap_signal_matrix_freq_domain, nullptr, true); /* Get array signal */
-    const auto &X = this->snap_signal_matrix_freq_domain; /* Columns: block channel spectra X(k) */
+    const auto &X = this->snap_signal_matrix_freq_domain;                                   /* Columns: block channel spectra X(k) */
     int data_points = X.cols();
     if (this->estimate_cov_matrix.empty())
         this->estimate_cov_matrix.resize(data_points);
@@ -457,10 +457,10 @@ void beamedge::BeamFormingEngine::UpdateAndGetElementPredelay(double fs,
 }
 
 bool beamedge::BeamFormingEngine::SelectScanBinRange(int f_total,
-                                                       double freq_lo,
-                                                       double freq_hi,
-                                                       int *f_lo,
-                                                       int *f_hi) const
+                                                     double freq_lo,
+                                                     double freq_hi,
+                                                     int *f_lo,
+                                                     int *f_hi) const
 {
     if (f_total <= 0)
         return false;
@@ -477,7 +477,8 @@ bool beamedge::BeamFormingEngine::SelectScanBinRange(int f_total,
             hi = static_cast<int>(std::upper_bound(this->signal_frequency_list.data(),
                                                    this->signal_frequency_list.data() + f_total,
                                                    freq_hi) -
-                                  this->signal_frequency_list.data()) - 1;
+                                  this->signal_frequency_list.data()) -
+                 1;
     }
     if (lo < 0 || lo >= f_total || hi < 0 || hi >= f_total || lo > hi)
         return false;
@@ -912,7 +913,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
     if (log)
     {
         total_power = total_power.cwiseMax(1e-30);
-        total_power = total_power.array().log10() * 10.0; /* power -> dB */
+        total_power = total_power.array().log10() * 10.0;  /* power -> dB */
         total_power.array() += cov_snapshot.spl_offset_db; /* dB -> dB SPL */
         max_power = total_power.maxCoeff();
         min_power = total_power.minCoeff();
