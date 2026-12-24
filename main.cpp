@@ -6,7 +6,6 @@
 #include "asio.hpp"
 #include "server/net/asio_server.h"
 #include "server/server_core.h"
-#include "server/update/update_server.h"
 #include "logger/check.h"
 
 static void PrintUsage(const char *program)
@@ -108,28 +107,11 @@ int main(int argc, char *argv[])
         signals.async_wait([&server](const asio::error_code &, int)
                            { server.Stop(); });
 
-        std::shared_ptr<beamedge::update::UpdateServer> update_server;
-        if (core->UpdatePort() > 0 && !core->UpdateToken().empty() && core->UpdateManagerPtr())
-        {
-            update_server = std::make_shared<beamedge::update::UpdateServer>(
-                core->UpdatePort(), core->UpdateManagerPtr(), core->Logger());
-            std::string update_error;
-            if (!update_server->Start(&update_error))
-            {
-                std::cerr << "[beamedge-server] update server start failed: " << update_error << std::endl;
-                update_server.reset();
-            }
-            else
-            {
-                std::cout << "[server] update listening on port " << core->UpdatePort() << std::endl;
-            }
-        }
+        std::cout << "[server] update service is managed separately on port " << core->UpdatePort() << std::endl;
 
         std::cout << "[server] listening on port " << server.BoundPort()
                   << " (protocol 1, control JSON + binary data push)" << std::endl;
         server.Io().run();
-        if (update_server)
-            update_server->Stop();
         core->Stop();
         return 0;
     }

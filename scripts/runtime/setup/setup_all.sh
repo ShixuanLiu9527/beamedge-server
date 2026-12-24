@@ -124,7 +124,7 @@ if [ -z "${BEAMEDGE_DIR:-}" ]; then
 fi
 BEAMEDGE_DIR="$(cd "${BEAMEDGE_DIR}" && pwd)"
 
-for file in server xdma.ko scripts/runtime/run_server.sh; do
+for file in server beamedge-updater xdma.ko scripts/runtime/run_server.sh scripts/runtime/run_updater.sh; do
     if [ ! -f "${BEAMEDGE_DIR}/${file}" ]; then
         echo -e "${RED}Missing ${BEAMEDGE_DIR}/${file}${NC}"
         exit 1
@@ -328,6 +328,20 @@ if [ "${DO_START}" -eq 1 ]; then
         echo -e "  ${RED}FAIL${NC} beamedge-server.service (journalctl -u beamedge-server -n 50)"
         VERIFY_FAILED=1
     fi
+    UPDATER_ACTIVE=0
+    for _ in {1..10}; do
+        if systemctl is-active --quiet beamedge-updater.service; then
+            UPDATER_ACTIVE=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "${UPDATER_ACTIVE}" -eq 1 ]; then
+        echo -e "  ${GREEN}OK${NC} beamedge-updater.service is running"
+    else
+        echo -e "  ${RED}FAIL${NC} beamedge-updater.service (journalctl -u beamedge-updater -n 50)"
+        VERIFY_FAILED=1
+    fi
     if command -v ss >/dev/null 2>&1; then
         PORT_OK=0
         for _ in {1..30}; do
@@ -372,5 +386,6 @@ fi
 echo -e "  Windows: keep the Ethernet adapter on automatic DHCP."
 echo -e "  Client target: ${BLUE}${BOARD_IP}:${SERVER_PORT}${NC}"
 echo -e "  Server service: ${BLUE}systemctl status beamedge-server${NC}"
+echo -e "  Updater service: ${BLUE}systemctl status beamedge-updater${NC}"
 echo -e "  DHCP service  : ${BLUE}systemctl status beamedge-dhcp${NC}"
 exit "${VERIFY_FAILED}"

@@ -17,7 +17,8 @@ namespace
             << "  " << program << " merge-array-config --installed FILE --package FILE --output FILE\n"
             << "  " << program << " write-state --file FILE --state STATE --root DIR [--from-version VERSION] [--target-json FILE] --message TEXT\n"
             << "  " << program << " get-version --root DIR\n"
-            << "  " << program << " get-port --root DIR\n";
+            << "  " << program << " get-port --root DIR\n"
+            << "  " << program << " get-update-port --root DIR\n";
     }
 
     int PrepareParser(beamedge::cli::ArgParser &parser, int argc, char *argv[])
@@ -184,6 +185,31 @@ namespace
     }
 }
 
+int RunGetUpdatePort(int argc, char *argv[], const std::string &program)
+{
+    beamedge::cli::ArgParser parser(program + " get-update-port", "Print configured updater listen port.");
+    parser.AddOption("root", 0, "DIR", true, "Installed beamedge root directory");
+    const int prepared = PrepareParser(parser, argc, argv);
+    if (prepared >= 0)
+        return prepared;
+    std::string port = "8081";
+    const std::string config_path = parser.Get("root") + "/configs/server_config.json";
+    if (beamedge::update_tool::IsRegularFile(config_path))
+    {
+        nlohmann::json config;
+        if (beamedge::update_tool::ReadJsonFile(config_path, &config, nullptr) && config.is_object() &&
+            config.contains("update-port"))
+        {
+            if (config["update-port"].is_string())
+                port = config["update-port"].get<std::string>();
+            else if (config["update-port"].is_number_integer())
+                port = std::to_string(config["update-port"].get<int>());
+        }
+    }
+    std::cout << port << "\n";
+    return 0;
+}
+
 int beamedge::update_tool::RunCli(int argc, char *argv[])
 {
     const std::string program = argc > 0 && argv[0] != nullptr ? argv[0] : "beamedge-update-tool";
@@ -210,6 +236,8 @@ int beamedge::update_tool::RunCli(int argc, char *argv[])
         return RunGetVersion(argc, argv, program);
     if (command == "get-port")
         return RunGetPort(argc, argv, program);
+    if (command == "get-update-port")
+        return RunGetUpdatePort(argc, argv, program);
 
     std::cerr << "ERROR: unknown command: " << command << "\n";
     PrintTopUsage(std::cerr, program);

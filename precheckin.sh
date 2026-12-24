@@ -7,7 +7,7 @@
 # workflow" button, or this script.
 #
 # Usage:
-#   ./precheckin.sh [--branch BRANCH] [--push] [--skip-test] [--package] [--docs-only]
+#   ./precheckin.sh [--branch BRANCH] [--push] [--skip-test] [--skip-all] [--package] [--docs-only]
 #
 # Environment:
 #   GH_TOKEN   Passed through to gh for non-interactive authentication.
@@ -21,18 +21,20 @@ WORKFLOW="precheckin.yml"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 PUSH=0
 SKIP_TEST=false
+SKIP_ALL=false
 PACKAGE=false
 DOCS_ONLY=false
 
 usage()
 {
     cat <<EOF
-Usage: $0 [--branch BRANCH] [--push] [--skip-test] [--package] [--docs-only]
+Usage: $0 [--branch BRANCH] [--push] [--skip-test] [--skip-all] [--package] [--docs-only]
 
 Trigger the Pre-checkin workflow for the current commit and wait for it.
   --branch BRANCH  Branch to check (default: the current branch)
   --push           Push the branch to origin before triggering
-  --skip-test      Reserved for future use (accepted and passed through)
+  --skip-test      Skip host runtime smoke tests (build still runs)
+  --skip-all       Skip build, tests and packaging (status only)
   --package        Also create the release tarball and upload it
   --docs-only      Skip the build; pass only when the diff against main is docs/ or VERSION only
   -h, --help       Show this help
@@ -52,6 +54,10 @@ while [ $# -gt 0 ]; do
             ;;
         --skip-test)
             SKIP_TEST=true
+            shift
+            ;;
+        --skip-all)
+            SKIP_ALL=true
             shift
             ;;
         --package)
@@ -121,6 +127,7 @@ if ! gh workflow run "${WORKFLOW}" \
     --repo "${REPO}" \
     --ref "${BRANCH}" \
     -F skip_test="${SKIP_TEST}" \
+    -F skip_all="${SKIP_ALL}" \
     -F package="${PACKAGE}" \
     -F docs_only="${DOCS_ONLY}"; then
     fail "Could not dispatch ${WORKFLOW}. Is the workflow present on the default branch?"
