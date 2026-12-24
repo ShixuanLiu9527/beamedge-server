@@ -86,6 +86,7 @@ beamedge::BeamFormingEngine::~BeamFormingEngine()
     beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->mean_cov_matrix);
     beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->estimate_cov_matrix);
     beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->scan_weight_cache);
+    beamedge::aligned_vector<Eigen::MatrixXcf>().swap(this->scan_cbf_weight_cache);
 }
 
 void beamedge::BeamFormingEngine::SetStrategy(std::unique_ptr<BeamFormingAlgo> strategy)
@@ -582,6 +583,9 @@ bool beamedge::BeamFormingEngine::CbfScanFrameContinues(const ScanFrameSnapshot 
         acc.direction_count != direction_count ||
         acc.bin_power.rows() != f_count ||
         acc.bin_power.cols() != direction_count ||
+        static_cast<int>(this->scan_cbf_weight_cache.size()) != f_count ||
+        this->scan_cbf_weight_cache[0].rows() != direction_count ||
+        this->scan_cbf_weight_cache[0].cols() != element_count ||
         static_cast<int>(cov_snapshot.frequency_list.size()) != f_count ||
         frame.spectra.empty())
         return false;
@@ -639,12 +643,13 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
         if (start >= end)
             break;
         futures.emplace_back(this->thread_pool->enqueue(
-            [this, c, start, end, &cov_snapshot]()
+            [this, c, start, end, &cov_snapshot, element_count, direction_count]()
             {
                 Eigen::MatrixXcd &RW = this->scan_rw_scratch[c];
+                Eigen::MatrixXcd W(element_count, direction_count);
                 for (int p = start; p < end; p++)
                 {
-                    const Eigen::MatrixXcd &W = this->scan_weight_cache[p];
+                    W = this->scan_cbf_weight_cache[p].adjoint().cast<std::complex<double>>();
                     RW.noalias() = cov_snapshot.covariance[p] * W;
                     this->cbf_scan_accumulator.bin_power.row(p) =
                         (W.array().conjugate() * RW.array()).colwise().sum().real().matrix();
@@ -656,21 +661,47 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
 }
 
 void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &frame,
+                                                     int element_count,
                                                      int direction_count)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const int f_count = acc.frequency_count;
     const int first_bin = acc.first_bin;
+    const int batch_size = static_cast<int>(frame.spectra.size());
+    if (f_count <= 0 || direction_count <= 0 || batch_size <= 0)
+        return;
+    /* Combine the batch recurrence:
+     * p_new = old_scale * p_old + sum_t coeff[t] * g_t. */
+    std::vector<double> block_coeff(batch_size);
+    double suffix = 1.0;
+    for (int t = batch_size - 1; t >= 0; --t)
+    {
+        block_coeff[t] = frame.spectra[t].alpha * suffix;
+        suffix *= frame.spectra[t].alpha_1;
+    }
+    const double old_scale = suffix;
+    std::vector<double> special_weights(batch_size);
+    std::vector<double> interior_weights(3 * batch_size);
+    for (int t = 0; t < batch_size; ++t)
+    {
+        const ScanSpectrumSnapshot &spec = frame.spectra[t];
+        special_weights[t] = block_coeff[t];
+        interior_weights[3 * t + 0] = block_coeff[t] * spec.adjacent_1;
+        interior_weights[3 * t + 1] = block_coeff[t] * spec.adjacent;
+        interior_weights[3 * t + 2] = block_coeff[t] * spec.adjacent_1;
+    }
+    const int max_cols = 3 * batch_size;
     const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
-    beamedge::ResizeIfNeeded(this->scan_power_scratch, chunks);
+    beamedge::ResizeIfNeeded(this->scan_x_scratch, chunks);
     for (int c = 0; c < n_chunks; c++)
     {
-        beamedge::ResizeIfNeeded(this->scan_projection_scratch[c], direction_count, 3);
-        beamedge::ResizeIfNeeded(this->scan_power_scratch[c], 1, direction_count);
+        beamedge::ResizeIfNeeded(this->scan_projection_scratch[c], direction_count, max_cols);
+        beamedge::ResizeIfNeeded(this->scan_x_scratch[c], element_count, max_cols);
     }
+    const int fft_bin_count = frame.spectra.front().fft_bin_count;
     std::vector<std::future<void>> futures;
     futures.reserve(n_chunks);
     for (int c = 0; c < n_chunks; c++)
@@ -680,37 +711,59 @@ void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &fr
         if (start >= end)
             break;
         futures.emplace_back(this->thread_pool->enqueue(
-            [this, c, start, end, &frame, first_bin]()
+            [this, c, start, end, &frame, first_bin, fft_bin_count, batch_size, max_cols, old_scale,
+             &special_weights, &interior_weights, direction_count]()
             {
-                Eigen::MatrixXcd &proj = this->scan_projection_scratch[c];
-                Eigen::RowVectorXd &contrib = this->scan_power_scratch[c];
+                Eigen::MatrixXcf &proj = this->scan_projection_scratch[c];
+                Eigen::MatrixXcf &xb = this->scan_x_scratch[c];
                 for (int p = start; p < end; p++)
                 {
                     const int global_i = first_bin + p;
-                    const Eigen::MatrixXcd &W = this->scan_weight_cache[p];
+                    const Eigen::MatrixXcf &WH = this->scan_cbf_weight_cache[p];
                     auto power_row = this->cbf_scan_accumulator.bin_power.row(p);
-                    for (const ScanSpectrumSnapshot &spec : frame.spectra)
+                    power_row *= old_scale;
+                    if (global_i <= 1 || global_i == fft_bin_count - 1)
                     {
-                        const int local_i = global_i - spec.spectrum_first_bin;
-                        const bool special = (global_i <= 1 || global_i == spec.fft_bin_count - 1);
-                        if (special)
+                        for (int t = 0; t < batch_size; ++t)
                         {
-                            proj.col(0).noalias() = W.adjoint() * spec.spectrum.col(local_i);
-                            contrib = proj.col(0).array().abs2().matrix().transpose();
+                            const ScanSpectrumSnapshot &spec = frame.spectra[t];
+                            const int local_i = global_i - spec.spectrum_first_bin;
+                            xb.col(t) = spec.spectrum.col(local_i).cast<std::complex<float>>();
                         }
-                        else
+                        proj.leftCols(batch_size).noalias() = WH * xb.leftCols(batch_size);
+                        for (int t = 0; t < batch_size; ++t)
                         {
-                            /* One product for the three adjacent snapshot columns. */
-                            proj.noalias() = W.adjoint() * spec.spectrum.middleCols(local_i - 1, 3);
-                            contrib = (spec.adjacent_1 * proj.col(0).array().abs2() +
-                                       spec.adjacent * proj.col(1).array().abs2() +
-                                       spec.adjacent_1 * proj.col(2).array().abs2())
-                                          .matrix()
-                                          .transpose();
+                            const double w = special_weights[t];
+                            for (int s = 0; s < direction_count; ++s)
+                            {
+                                const std::complex<float> v = proj(s, t);
+                                const double re = static_cast<double>(v.real());
+                                const double im = static_cast<double>(v.imag());
+                                power_row(s) += w * (re * re + im * im);
+                            }
                         }
-                        /* p_new = (1 - alpha) * p_old + alpha * g. */
-                        power_row *= spec.alpha_1;
-                        power_row += spec.alpha * contrib;
+                    }
+                    else
+                    {
+                        for (int t = 0; t < batch_size; ++t)
+                        {
+                            const ScanSpectrumSnapshot &spec = frame.spectra[t];
+                            const int local_i = global_i - spec.spectrum_first_bin;
+                            xb.middleCols(3 * t, 3) =
+                                spec.spectrum.middleCols(local_i - 1, 3).cast<std::complex<float>>();
+                        }
+                        proj.leftCols(max_cols).noalias() = WH * xb.leftCols(max_cols);
+                        for (int j = 0; j < max_cols; ++j)
+                        {
+                            const double w = interior_weights[j];
+                            for (int s = 0; s < direction_count; ++s)
+                            {
+                                const std::complex<float> v = proj(s, j);
+                                const double re = static_cast<double>(v.real());
+                                const double im = static_cast<double>(v.imag());
+                                power_row(s) += w * (re * re + im * im);
+                            }
+                        }
                     }
                 }
             }));
@@ -783,18 +836,38 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
             }
             /* GetTimeDelay() returns +p.u/c; the beamformer uses tau = -p.u/c. */
             this->scan_timedelay = -this->array.GetTimeDelay(alt, az, wave_velocity);
-            this->scan_weight_cache.resize(f_count);
-            Eigen::MatrixXd angles(M, k);
-            for (int i = 0; i < f_count; i++)
+            if (use_mvdr_dl)
             {
-                double f = cov_snapshot.frequency_list(i);
-                angles = -2.0 * PI * f * this->scan_timedelay;
-                Eigen::MatrixXcd weights(M, k);
-                weights.real() = angles.array().cos().matrix();
-                weights.imag() = angles.array().sin().matrix();
-                if (!use_mvdr_dl)
-                    weights.array().colwise() *= scan_taper.array();
-                this->scan_weight_cache[i] = std::move(weights);
+                this->scan_weight_cache.resize(f_count);
+                Eigen::MatrixXd angles(M, k);
+                for (int i = 0; i < f_count; i++)
+                {
+                    double f = cov_snapshot.frequency_list(i);
+                    angles = -2.0 * PI * f * this->scan_timedelay;
+                    Eigen::MatrixXcd weights(M, k);
+                    weights.real() = angles.array().cos().matrix();
+                    weights.imag() = angles.array().sin().matrix();
+                    this->scan_weight_cache[i] = std::move(weights);
+                }
+                this->scan_cbf_weight_cache.clear();
+                this->scan_cbf_weight_cache.shrink_to_fit();
+            }
+            else
+            {
+                this->scan_cbf_weight_cache.resize(f_count);
+                const Eigen::VectorXf taper_f = scan_taper.cast<float>();
+                for (int i = 0; i < f_count; i++)
+                {
+                    double f = cov_snapshot.frequency_list(i);
+                    Eigen::MatrixXf angles = (-2.0 * PI * f * this->scan_timedelay).cast<float>();
+                    Eigen::MatrixXcf weights(M, k);
+                    weights.real() = angles.array().cos().matrix();
+                    weights.imag() = angles.array().sin().matrix();
+                    weights.array().colwise() *= taper_f.array();
+                    this->scan_cbf_weight_cache[i] = weights.adjoint();
+                }
+                this->scan_weight_cache.clear();
+                this->scan_weight_cache.shrink_to_fit();
             }
             this->scan_cache_valid = true;
             this->scan_cache_use_mvdr_dl = use_mvdr_dl;
@@ -898,7 +971,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
             /* CBF: maintain per-bin powers from per-block spectra snapshots; keep the
              * covariance initialization path for plan/parameter/epoch changes. */
             if (this->CbfScanFrameContinues(frame, M, k))
-                this->UpdateCbfScanPower(frame, k);
+                this->UpdateCbfScanPower(frame, M, k);
             else
                 this->InitializeCbfScanPower(cov_snapshot, M, k);
             if (this->cbf_scan_accumulator.valid &&
