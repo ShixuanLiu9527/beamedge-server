@@ -18,17 +18,53 @@ namespace beamedge
      * @brief Scan covariance snapshot.
      *
      * @note Captured by BeamFormingEngine::SnapshotScanCovariance() while the caller
-     * @note holds its own lock (fast copy), then consumed by ScanForPositionPower() which
-     * @note reads no shared state and therefore needs no lock.
+     * @note holds its own lock (fast copy), published in ScanFrameSnapshot and
+     * @note consumed by the scan thread.
      */
     struct ScanCovarianceSnapshot
     {
         aligned_vector<Eigen::MatrixXcd> covariance; /* In-band covariance matrices, size = f_count */
         Eigen::VectorXd frequency_list;              /* In-band bin frequencies, size = f_count */
-        double fs;                                   /* Sampling frequency at snapshot time */
+        double fs = 0.0;                             /* Sampling frequency at snapshot time */
         double spl_offset_db = 0.0;                  /* Offset added to 10*log10(scan power) to obtain dB SPL */
         int update_count = 0;                        /* Covariance update count at snapshot time, capped at M */
         int first_bin_index = 0;                     /* Global engine frequency-bin index of covariance[0] */
+        uint64_t epoch = 0;                          /* Covariance update epoch at snapshot time */
+        uint64_t state_generation = 0;               /* Covariance reset/fitting-parameter generation */
+    };
+
+    /**
+     * @brief Per-block scan spectrum snapshot.
+     *
+     * @note Covers the scan band bins plus one neighbor bin on each side so the
+     * @note scan thread can update CBF powers without accessing the engine buffer.
+     */
+    struct ScanSpectrumSnapshot
+    {
+        Eigen::MatrixXcd spectrum;     /* M x spectrum_col_count, columns start at spectrum_first_bin */
+        int first_bin_index = 0;       /* Global FFT bin index of scan band bin 0 */
+        int spectrum_first_bin = 0;    /* Global FFT bin index of spectrum.col(0) */
+        int frequency_count = 0;       /* Number of scan band bins */
+        int fft_bin_count = 0;         /* Total one-sided FFT bin count, N / 2 + 1 */
+        double fs = 0.0;               /* Sampling frequency at snapshot time */
+        double alpha = 0.0;            /* Covariance EWMA coefficient */
+        double alpha_1 = 0.0;          /* 1 - alpha */
+        double adjacent = 0.0;         /* Frequency-smoothing center weight */
+        double adjacent_1 = 0.0;       /* Frequency-smoothing side weight */
+        uint64_t epoch = 0;            /* Covariance update epoch */
+        uint64_t state_generation = 0; /* Covariance reset/fitting-parameter generation */
+    };
+
+    /**
+     * @brief Published scan frame consumed by the scan thread.
+     *
+     * @note Contains the covariance snapshot for MVDR / initialization and the
+     * @note block spectra accumulated since the previous published frame.
+     */
+    struct ScanFrameSnapshot
+    {
+        ScanCovarianceSnapshot covariance;         /* Covariance snapshot for this frame */
+        std::vector<ScanSpectrumSnapshot> spectra; /* Blocks since previous published frame, in epoch order */
     };
 
     /**
@@ -50,6 +86,42 @@ namespace beamedge
         double exp_weighed_moving_average_index;
         double exp_weighed_moving_average_index_1;
 
+        struct CbfScanAccumulator
+        {
+            int first_bin = 0;
+            int frequency_count = 0;
+            int direction_count = 0;
+            uint64_t weight_generation = 0;
+            uint64_t state_generation = 0;
+            uint64_t epoch = 0;
+            bool valid = false;
+            Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> bin_power;
+        };
+
+        /** @brief True when frame continues the current CBF scan accumulator exactly. */
+        bool CbfScanFrameContinues(const ScanFrameSnapshot &frame,
+                                   int element_count,
+                                   int direction_count) const;
+
+        /** @brief Build a CBF scan accumulator from the covariance snapshot. */
+        void InitializeCbfScanPower(const ScanCovarianceSnapshot &cov_snapshot,
+                                    int element_count,
+                                    int direction_count);
+
+        /** @brief Apply the frame's block spectra to the CBF scan accumulator. */
+        void UpdateCbfScanPower(const ScanFrameSnapshot &frame,
+                                int direction_count);
+
+        /** @brief Select the scan band bin range [f_lo, f_hi] from the frequency grid. */
+        bool SelectScanBinRange(int f_total,
+                                double freq_lo,
+                                double freq_hi,
+                                int *f_lo,
+                                int *f_hi) const;
+
+        /** @brief SPL offset for the current array/window calibration. */
+        double ScanSplOffsetDb() const;
+
         void UpdateParameters();
 
     protected:
@@ -58,32 +130,22 @@ namespace beamedge
         bool is_signal_empty, is_cov_matrix_empty;
         int covariance_update_count = 0; /* Number of UpdateCovarianceMatrix() calls since reset, capped at M (element count); solving is enabled once it reaches M */
         std::mutex mut_scan;
-        Eigen::MatrixXd scan_timedelay;                          /* Size: M x numScans, real time delay T{m, s} = pos{m}.dot(pv{s}) / v, controlled by mut_scan */
-        aligned_vector<Eigen::MatrixXcd> scan_weight_cache;      /* Size: numScans x numBands(in-band), scan weight W{f, s}; CBF: tapered and normalized (sum = 1); MVDR-DL: raw steering exp(-j * 2 * pi * f * T), controlled by mut_scan */
-        bool scan_cache_valid;                                   /* Scan weight cache valid flag, controlled by mut_scan */
-        bool scan_cache_use_mvdr_dl;                             /* Cache key: whether scan weight cache uses raw MVDR-DL steering, controlled by mut_scan */
-        ScanTaperType scan_cache_taper_type;                     /* Cache key: CBF scan taper type, controlled by mut_scan */
-        double scan_cache_taper_sidelobe_db;                     /* Cache key: CBF scan taper sidelobe level, controlled by mut_scan */
-        double scan_cache_fs;                                    /* Cache key: sampling frequency, controlled by mut_scan */
-        double scan_cache_wave_velocity;                         /* Cache key: wave velocity, controlled by mut_scan */
-        std::vector<double> scan_cache_alt;                      /* Cache key: altitude list, controlled by mut_scan */
-        std::vector<double> scan_cache_az;                       /* Cache key: azimuth list, controlled by mut_scan */
-        Eigen::VectorXd scan_cache_freq_list;                    /* Cache key: in-band frequency list, controlled by mut_scan */
-        uint64_t scan_weight_generation = 0;                     /* Incremented when scan_weight_cache is rebuilt, controlled by mut_scan */
-        struct CbfScanPlan
-        {
-            int first_bin = 0;                                   /* Global engine frequency-bin index of weights[0] */
-            int frequency_count = 0;
-            int direction_count = 0;
-            uint64_t generation = 0;                             /* scan_weight_generation at plan creation */
-            std::vector<Eigen::MatrixXcd> weights;               /* Per-bin CBF scan weights W{f}, size M x direction_count */
-        };
-        std::mutex mut_cbf_scan;                                 /* Protects incremental CBF scan plan/power shared by algorithm and scan threads */
-        std::shared_ptr<const CbfScanPlan> cbf_scan_plan;        /* Immutable CBF scan plan consumed by algorithm thread, controlled by mut_cbf_scan */
-        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> cbf_scan_bin_power; /* Size: frequency_count x direction_count, unweighted per-bin CBF scan power, controlled by mut_cbf_scan */
-        bool cbf_scan_power_valid = false;                       /* True once cbf_scan_bin_power matches covariance_update_epoch, controlled by mut_cbf_scan */
-        uint64_t cbf_scan_power_epoch = 0;                       /* covariance_update_epoch represented by cbf_scan_bin_power, controlled by mut_cbf_scan */
-        uint64_t covariance_update_epoch = 0;                    /* Incremented after every covariance update, controlled by mut_cbf_scan */
+        Eigen::MatrixXd scan_timedelay;                     /* Size: M x numScans, real time delay T{m, s} = pos{m}.dot(pv{s}) / v, controlled by mut_scan */
+        aligned_vector<Eigen::MatrixXcd> scan_weight_cache; /* Size: numScans x numBands(in-band), scan weight W{f, s}; CBF: tapered and normalized (sum = 1); MVDR-DL: raw steering exp(-j * 2 * pi * f * T), controlled by mut_scan */
+        bool scan_cache_valid;                              /* Scan weight cache valid flag, controlled by mut_scan */
+        bool scan_cache_use_mvdr_dl;                        /* Cache key: whether scan weight cache uses raw MVDR-DL steering, controlled by mut_scan */
+        ScanTaperType scan_cache_taper_type;                /* Cache key: CBF scan taper type, controlled by mut_scan */
+        double scan_cache_taper_sidelobe_db;                /* Cache key: CBF scan taper sidelobe level, controlled by mut_scan */
+        double scan_cache_fs;                               /* Cache key: sampling frequency, controlled by mut_scan */
+        double scan_cache_wave_velocity;                    /* Cache key: wave velocity, controlled by mut_scan */
+        std::vector<double> scan_cache_alt;                 /* Cache key: altitude list, controlled by mut_scan */
+        std::vector<double> scan_cache_az;                  /* Cache key: azimuth list, controlled by mut_scan */
+        Eigen::VectorXd scan_cache_freq_list;               /* Cache key: in-band frequency list, controlled by mut_scan */
+        uint64_t scan_weight_generation = 0;                /* Incremented when scan_weight_cache is rebuilt, controlled by mut_scan */
+
+        uint64_t covariance_update_epoch = 0;                    /* Incremented after every UpdateCovarianceMatrix(), algorithm thread only */
+        uint64_t covariance_state_generation = 0;                /* Incremented on covariance reset / fitting parameter change, algorithm thread only */
+        CbfScanAccumulator cbf_scan_accumulator;                 /* Incremental CBF scan power state, scan thread only */
         BeamFormingArray array;                                  /* beamforming array (also provides scan geometry) */
         Eigen::MatrixXcd snap_signal_matrix_freq_domain;         /* Size: (M) x (N / 2 + 1) */
         Eigen::MatrixXcd steering_vectors;                       /* Size: (M) x (N / 2 + 1) */
@@ -103,8 +165,8 @@ namespace beamedge
         aligned_vector<Eigen::MatrixXcd> mean_cov_matrix;        /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         aligned_vector<Eigen::MatrixXcd> estimate_cov_matrix;    /* Size: N / 2 + 1, cov_matrix[i] is the mean cov matrix in band [i] */
         std::vector<Eigen::MatrixXcd> covariance_update_scratch; /* Size: n_chunks, one M x M scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
-        std::vector<Eigen::MatrixXcd> cbf_projection_scratch;    /* Size: n_chunks, one direction_count x 3 projection scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
-        std::vector<Eigen::RowVectorXd> cbf_power_scratch;       /* Size: n_chunks, one direction_count power contribution scratch per worker chunk (UpdateCovarianceMatrix), algorithm thread only */
+        std::vector<Eigen::MatrixXcd> scan_projection_scratch;   /* Size: n_chunks, one direction_count x 3 projection scratch per chunk (scan thread only) */
+        std::vector<Eigen::RowVectorXd> scan_power_scratch;      /* Size: n_chunks, one direction_count power contribution scratch per chunk (scan thread only) */
 
         std::vector<Eigen::RowVectorXd> scan_partial_power;                                 /* Reused per-chunk partial sums (ScanForPositionPower), scan thread only */
         Eigen::RowVectorXd scan_total_power;                                                /* Reused total power accumulator (ScanForPositionPower), scan thread only */
@@ -204,13 +266,8 @@ namespace beamedge
 
         /* STEP 3: UPDATE COVARIANCE MATRIX */
 
-        /**
-         * @brief Update covariance matrix.
-         *
-         * @param cbf_scan_active true when the CBF scan thread is enabled and has a consumer;
-         *        allows the covariance update workers to maintain incremental CBF scan powers.
-         */
-        void UpdateCovarianceMatrix(bool cbf_scan_active = false);
+        /** @brief Update covariance matrix. */
+        void UpdateCovarianceMatrix();
 
         /**
          * @brief Set target direction.
@@ -311,7 +368,26 @@ namespace beamedge
                                     double freq_hi);
 
         /**
-         * @brief Scan for position power.
+         * @brief Snapshot the in-band spectra of the current block for CBF scan updates.
+         *
+         * @note Copies the scan band bins plus one neighbor bin on each side so the
+         * @note scan thread can evaluate the frequency-smoothed CBF power recurrence.
+         * @note Must be called after UpdateCovarianceMatrix() and before the next
+         * @note InputSignal() while the signal buffer is stable.
+         *
+         * @param snapshot output snapshot.
+         * @param freq_lo lower boundary of the scanned frequency band (unit: Hz). <= 0 means no lower bound.
+         * @param freq_hi upper boundary of the scanned frequency band (unit: Hz). <= 0 means no upper bound.
+         *
+         * @retval true: success.
+         * @retval false: failed (e.g. signal or covariance matrix not ready).
+         */
+        bool SnapshotScanSpectrum(ScanSpectrumSnapshot *snapshot,
+                                  double freq_lo,
+                                  double freq_hi);
+
+        /**
+         * @brief Compute scan power for a published scan frame.
          *
          * @note Power map = sum over in-band bins of w(f,s).H * R(f) * w(f,s), where w is the CBF scan weight.
          * @note With log=true the result is dB SPL using the array sensitivity/op-amp gain and the
@@ -320,10 +396,10 @@ namespace beamedge
          * @note Scan weights only depend on (fs, scan geometry, wave velocity) and are cached; they are
          * @note NOT recomputed unless `need_regenerate` is set or the cache key (fs / alt / az / wave_velocity /
          * @note frequency list) has changed.
-         * @note The caller-provided `snapshot` and the scan-only weight cache need no caller lock as long as
-         * @note scan calls do not overlap. CBF mode reuses incremental per-bin powers maintained by
-         * @note UpdateCovarianceMatrix() under an internal lock; when available, the per-bin covariance
-         * @note quadratic forms are not recomputed in the scan thread.
+         * @note The caller-provided `frame` and the scan-only weight cache need no caller lock as long as
+         * @note scan calls do not overlap. In CBF mode the scan thread maintains per-bin powers
+         * @note incrementally from the frame's block spectra, reinitializing from the frame's
+         * @note covariance snapshot when the plan, parameters, or epoch continuity change.
          *
          * @param res output scan result (dB SPL when log=true). Size: alt.size()
          * @param max_value output max value in scan result. (optional, can be NULL)
@@ -337,7 +413,7 @@ namespace beamedge
          * @param weighting frequency weighting applied to each bin power (Z = unweighted).
          * @param need_regenerate true: regenerate scan weights, false: do not regenerate scan weights.
          * @param log true: output dB SPL, false: output linear power.
-         * @param snapshot covariance snapshot captured by SnapshotScanCovariance().
+         * @param frame published frame captured by SnapshotScanCovariance() and SnapshotScanSpectrum().
          *
          * @retval true: success.
          * @retval false: failed.
@@ -354,7 +430,7 @@ namespace beamedge
                                   ScanWeighting weighting,
                                   bool need_regenerate,
                                   bool log,
-                                  const ScanCovarianceSnapshot &snapshot);
+                                  const ScanFrameSnapshot &frame);
 
         /** @brief Reset all. */
         void ResetAll();

@@ -42,9 +42,9 @@ beamedge::HybridBeamformer::HybridBeamformer()
         this->scan_taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
         this->scan_weighting = DEFAULT_SCAN_WEIGHTING;
         beamedge::FibonacciGrid(this->scan_points_in_hemisphere,
-                             this->scan_alt_min,
-                             &this->scan_alt,
-                             &this->scan_az);
+                                this->scan_alt_min,
+                                &this->scan_alt,
+                                &this->scan_az);
     }
     this->scan_options_initialized.store(false);
     this->BindBeamformer(std::make_unique<beamedge::BF_DCRCB>()); /* default: DCRCB */
@@ -189,9 +189,9 @@ bool beamedge::HybridBeamformer::ScanSwitch() const
 }
 
 bool beamedge::HybridBeamformer::InitHybridBeamformer(const std::string &fpga_config_json,
-                                                   const std::string &bf_array_config_json,
-                                                   const std::string &fir_config_json,
-                                                   const std::string &log_dir)
+                                                      const std::string &bf_array_config_json,
+                                                      const std::string &fir_config_json,
+                                                      const std::string &log_dir)
 {
     bool operate_status = true;
     bool array_config_ok = false;
@@ -213,8 +213,8 @@ bool beamedge::HybridBeamformer::InitHybridBeamformer(const std::string &fpga_co
         RUNTIME_CHECK(false, "hybrid_bf", " Error occurred in initialization: " + std::string(e.what()));
     }
     this->hybrid_logger = beamedge::LogManager::getLogger("hybrid",
-                                                       "log.txt",
-                                                       log_dir);
+                                                          "log.txt",
+                                                          log_dir);
     HYBRID_LOG(V_DEBUG) << "Successfully init logger: hybrid";
     /* Share one thread pool across beam forming (covariance/DCRCB), scan power, array FFT and
      * FIR IFFT.  The pool is intentionally oversubscribed to 2 x core count. */
@@ -225,7 +225,7 @@ bool beamedge::HybridBeamformer::InitHybridBeamformer(const std::string &fpga_co
 }
 
 bool beamedge::HybridBeamformer::InitInference(const std::string &model_config_json,
-                                            const std::string &inference_log_dir)
+                                               const std::string &inference_log_dir)
 {
 #if ENABLE_INFERENCE
     try
@@ -259,9 +259,9 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
             this->scan_points_in_hemisphere = config.points_in_hemisphere;
             this->scan_alt_min = config.alt_min;
             beamedge::FibonacciGrid(this->scan_points_in_hemisphere,
-                                 this->scan_alt_min,
-                                 &this->scan_alt,
-                                 &this->scan_az);
+                                    this->scan_alt_min,
+                                    &this->scan_alt,
+                                    &this->scan_az);
             this->scan_wave_velocity = wave_velocity;
             changed = true;
             weights_changed = true;
@@ -398,7 +398,7 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
 {
     PARAM_CHECK(this->ConfigDone() && this->bf != nullptr && this->bf->ConfigDone(),
                 "hybrid_bf", " Config not complete.");
-    std::vector<std::vector<double>> fir_coefficients;            /* Coefficient of FIR filter bank */
+    std::vector<std::vector<double>> fir_coefficients;               /* Coefficient of FIR filter bank */
     std::vector<beamedge::ScatterGatherDescriptor> _dma_descriptors; /* SG descriptors for AXI DMA */
     std::vector<int> predelay_count;
     int desc_cycle_us;
@@ -511,18 +511,18 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
     /* Step 6: Config FPGA */
     /* - FPGA config step 1 - Config DMA */
     retval &= beamedge::FPGA_API__DMA__StartScatterGatherDMA_S2MM(this->controller.get(),
-                                                               _dma_descriptors,
-                                                               true,
-                                                               false); /* IOC interrupt is not used; completion is polled. */
+                                                                  _dma_descriptors,
+                                                                  true,
+                                                                  false); /* IOC interrupt is not used; completion is polled. */
     /* - FPGA config step 2 - Config Pre-delay Unit */
     retval &= beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), predelay_count);
     /* - FPGA config step 3 - Enable FIR */
     retval &= beamedge::FPGA_API__FIR__RunningControl(this->controller.get(), true);
     /* - FPGA config step 4 - Load pass-through or zero FIR coefficients */
     retval &= beamedge::FPGA_API__FIR__SetLengthAndCoefficients(this->controller.get(),
-                                                             &fir_coefficients,
-                                                             fir_initial_scale,
-                                                             fir_len);
+                                                                &fir_coefficients,
+                                                                fir_initial_scale,
+                                                                fir_len);
     /* - FPGA config step 5 - Start ADC */
     retval &= beamedge::FPGA_API__ADC__StartADC(this->controller.get(), config.fs);
     RUNTIME_CHECK(retval, "hybrid_bf", " Cannot start beam former with config");
@@ -680,7 +680,7 @@ bool beamedge::HybridBeamformer::stop()
 void beamedge::HybridBeamformer::thread_scan()
 {
     beamedge::ScanResult scan_result;
-    std::shared_ptr<const beamedge::ScanCovarianceSnapshot> cov_snapshot;
+    std::shared_ptr<const beamedge::ScanFrameSnapshot> scan_frame;
     std::vector<double> alt, az, _scan_result;
     double wave_velocity = 0.0, power_range = 0.0, alt_min = 0.0;
     bool use_mvdr_dl = true;
@@ -730,7 +730,7 @@ void beamedge::HybridBeamformer::thread_scan()
         }
         last_options_generation = options_generation;
         const bool regenerate = this->scan_options_changed.load();
-        /* Use the covariance snapshot captured by the algorithm thread. */
+        /* Use the scan frame snapshot captured by the algorithm thread. */
         {
             std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
             if (!this->scan_snapshot)
@@ -738,7 +738,7 @@ void beamedge::HybridBeamformer::thread_scan()
                 last_generation = this->scan_generation.load();
                 continue;
             }
-            cov_snapshot = this->scan_snapshot;
+            scan_frame = this->scan_snapshot;
             snapshot_generation = this->scan_generation.load();
         }
         /* Calculate scan power (lock-free, uses the consistent snapshot) */
@@ -756,7 +756,7 @@ void beamedge::HybridBeamformer::thread_scan()
                                                               weighting,
                                                               regenerate,
                                                               true,
-                                                              *cov_snapshot);
+                                                              *scan_frame);
         }
         catch (const std::exception &e)
         {
@@ -827,8 +827,8 @@ void beamedge::HybridBeamformer::thread_inference()
                 continue;
             beamedge::InferenceResultMeta res_meta;
             beamedge::q31_real_to_u32(inference_res,
-                                   &res_meta.tensor,
-                                   inference_res.array().abs().maxCoeff());
+                                      &res_meta.tensor,
+                                      inference_res.array().abs().maxCoeff());
             if (this->inference_callback_)
                 this->inference_callback_(std::move(res_meta));
         }
@@ -901,9 +901,9 @@ void beamedge::HybridBeamformer::thread_read_bf()
         {
             /* - Read completed buffer from DDR - */
             if (!beamedge::FPGA_API__DDR__ReadDDR(this->controller.get(),
-                                               &buffer,
-                                               desc.BUFFER_ADDRESS,
-                                               desc.ALIGNMENT_2_BUFFER_SIZE))
+                                                  &buffer,
+                                                  desc.BUFFER_ADDRESS,
+                                                  desc.ALIGNMENT_2_BUFFER_SIZE))
                 return;
             HYBRID_LOG(V_DEBUG) << "Read bf result from buffer, with FPGA address ["
                                 << beamedge::Number2HexString(desc.BUFFER_ADDRESS) << "], size ["
@@ -951,8 +951,8 @@ void beamedge::HybridBeamformer::thread_read_bf()
                            std::string(DEBUG_FILES_DIR) + "-" + std::to_string(debug_file_group) + "/" +
                            std::string(FIR_RESULT_BIN_DEBUG_FILENAME));
             beamedge::SaveToCSV(res_d, std::string(DEBUG_FILES_ROOT_DIR) + "/" +
-                                        std::string(DEBUG_FILES_DIR) + "-" + std::to_string(debug_file_group) + "/" +
-                                        std::string(FIR_RESULT_DEBUG_FILENAME));
+                                           std::string(DEBUG_FILES_DIR) + "-" + std::to_string(debug_file_group) + "/" +
+                                           std::string(FIR_RESULT_DEBUG_FILENAME));
             debug_file_group++;
             if (debug_file_group >= DEBUG_DATA_GROUP_COUNT)
                 debug_file_group = 0;
@@ -1069,6 +1069,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
     /* Scan snapshot throttle: first capture happens immediately. */
     beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / SCAN_MAX_RATE_HZ));
+    std::vector<beamedge::ScanSpectrumSnapshot> pending_scan_spectra;
 #if BEAMEDGE_DEBUG
     int debug_file_group = 0;
 #endif
@@ -1107,18 +1108,23 @@ void beamedge::HybridBeamformer::thread_algorithm()
             /* Step 2: Update covariance matrix */
             const bool scan_active = this->scan_enable.load() &&
                                      (!this->consumer_gate_ || this->consumer_gate_());
-            this->bf->UpdateCovarianceMatrix(scan_active);
-            /* - Publish a covariance snapshot for the scan thread. - */
+            this->bf->UpdateCovarianceMatrix();
+            /* - Snapshot the per-block spectrum and publish scan frames [SCAN_MAX_RATE_HZ] times per sec. - */
             if (scan_active)
             {
-                /* - Publish a covariance snapshot [SCAN_MAX_RATE_HZ] times per sec - */
+                beamedge::ScanSpectrumSnapshot spectrum_snapshot;
+                if (this->bf->SnapshotScanSpectrum(&spectrum_snapshot, this->bf_freq__lo, this->bf_freq__hi))
+                    pending_scan_spectra.push_back(std::move(spectrum_snapshot));
                 if (scan_snapshot_limiter.Allow())
                 {
-                    auto snapshot = std::make_shared<beamedge::ScanCovarianceSnapshot>();
+                    auto frame = std::make_shared<beamedge::ScanFrameSnapshot>();
                     std::lock_guard<std::mutex> snapshot_lock(this->mut_scan_snapshot); /* LOCK */
-                    if (this->bf->SnapshotScanCovariance(snapshot.get(), this->bf_freq__lo, this->bf_freq__hi))
+                    if (!pending_scan_spectra.empty() &&
+                        this->bf->SnapshotScanCovariance(&frame->covariance, this->bf_freq__lo, this->bf_freq__hi))
                     {
-                        this->scan_snapshot = std::move(snapshot);
+                        frame->spectra = std::move(pending_scan_spectra);
+                        pending_scan_spectra.clear();
+                        this->scan_snapshot = std::move(frame);
                         this->scan_generation.fetch_add(1);
                     }
                     else
@@ -1130,6 +1136,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
             }
             else
             {
+                pending_scan_spectra.clear();
                 scan_snapshot_limiter.Reset(); /* Scan off: next enable captures immediately. */
             }
             if (!bypass_beamforming)
@@ -1159,8 +1166,8 @@ void beamedge::HybridBeamformer::thread_algorithm()
             try
             {
                 auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
-                                                                    &fir_coefficients,
-                                                                    this->bf->MaxAbsoluteFIRCoefficient());
+                                                                       &fir_coefficients,
+                                                                       this->bf->MaxAbsoluteFIRCoefficient());
                 RUNTIME_CHECK(status, "hybrid_bf", "FPGA operation failed.");
             }
             catch (const std::exception &e)
