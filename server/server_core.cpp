@@ -2,8 +2,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
+#include <signal.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
 #include <utility>
 #include "config.h"
 #include "algo/bf/bf_algo.h"
@@ -23,6 +29,59 @@
 
 namespace
 {
+    bool ScheduleServerRestart()
+    {
+#ifndef _WIN32
+        const char *systemctl_path = nullptr;
+        if (access("/bin/systemctl", X_OK) == 0)
+            systemctl_path = "/bin/systemctl";
+        else if (access("/usr/bin/systemctl", X_OK) == 0)
+            systemctl_path = "/usr/bin/systemctl";
+        bool systemd_active = false;
+        if (systemctl_path != nullptr)
+        {
+            const std::string command = std::string(systemctl_path) +
+                                        " is-active --quiet beamedge-server.service >/dev/null 2>&1";
+            systemd_active = (std::system(command.c_str()) == 0);
+        }
+        if (!systemd_active && access("./scripts/runtime/run_server.sh", R_OK) != 0)
+            return false;
+        const pid_t parent_pid = getpid();
+        const pid_t child_pid = fork();
+        if (child_pid < 0)
+            return false;
+        if (child_pid > 0)
+            return true;
+        setsid();
+        const int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0)
+        {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        const struct timespec delay = {0, 500000000};
+        nanosleep(&delay, nullptr);
+        if (systemd_active && systemctl_path != nullptr)
+        {
+            execl(systemctl_path, "systemctl", "--no-block", "restart", "beamedge-server.service",
+                  static_cast<char *>(nullptr));
+        }
+        else
+        {
+            kill(parent_pid, SIGTERM);
+            const struct timespec settle = {0, 1000000000};
+            nanosleep(&settle, nullptr);
+            execl("/bin/bash", "bash", "./scripts/runtime/run_server.sh", static_cast<char *>(nullptr));
+        }
+        _exit(1);
+#else
+        return false;
+#endif
+    }
+
     bool GetDouble(const nlohmann::json &params, const char *key, double *value)
     {
         if (!params.contains(key) || !params[key].is_string())
@@ -865,6 +924,14 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         bool ok = this->beamformer_.stop();
         ok = this->beamformer_.run(config) && ok;
         return ok ? Ok() : Error(ControlError::NOT_READY, "reset failed");
+    }
+    if (cmd == "restart_server")
+    {
+        if (!ScheduleServerRestart())
+            return Error(ControlError::INTERNAL, "failed to schedule server restart");
+        auto result = Ok();
+        result.params["state"] = "restarting";
+        return result;
     }
     if (cmd == "change_beamformer")
     {

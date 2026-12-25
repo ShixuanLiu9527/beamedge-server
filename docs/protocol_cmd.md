@@ -150,7 +150,8 @@ Update state:
 | `ping` | `{}` | heartbeat; returns `server_time_ns` |
 | `start` | `{}` | start the beamformer with the current configuration |
 | `stop` | `{}` | stop the beamformer and reset hardware |
-| `reset` | `{}` | stop and restart with the current configuration |
+| `reset` | `{}` | stop and restart the beamformer with the current in-memory configuration |
+| `restart_server` | `{}` | restart the server process to reload configuration and model files |
 | `change_beamformer` | `{"beamformer":"mvdr"}` | switch algorithm: `mvdr`, `cbf`, `dcrcb`, `no_bf`; `no_bf` accepts optional `channel` to select the pass-through channel |
 | `change_scan_taper` | `{"taper":"chebyshev","sidelobe_level_db":"30"}` | select CBF scan amplitude taper: `none`, `chebyshev` |
 | `redirect` | `{"alt":"44.32","az":"-121.34"}` | change pointing direction |
@@ -289,7 +290,19 @@ Stops signal processing threads and resets hardware. Errors: `6` stop failed.
 Request `params`: none (`{}`).
 Response `params`: none.
 
-Stops and restarts the beamformer using the current configuration. Errors: `4` stop or restart failed.
+Stops and restarts the beamformer using the current in-memory configuration. It does not reload JSON configuration files or the inference model. Errors: `4` stop or restart failed.
+
+##### `restart_server`
+
+Request `params`: none (`{}`).
+
+Response `params`:
+
+| Field | Value |
+| :--- | :--- |
+| `state` | `"restarting"` |
+
+Schedules a restart of the `beamedge-server` process and replies before the process exits. Under systemd when `beamedge-server.service` is active, the service is restarted; otherwise the current process is stopped and relaunched through `scripts/runtime/run_server.sh`. Clients should reconnect after the server is listening again. Use this command after `set_array_config`, `set_fir_config` or model upload when the response indicates `next_start` or `restart_required`. Errors: `6` failed to schedule restart.
 
 ##### `change_beamformer`
 

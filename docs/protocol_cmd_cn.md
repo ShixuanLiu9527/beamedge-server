@@ -150,7 +150,8 @@
 | `ping` | `{}` | 心跳; 返回 `server_time_ns` |
 | `start` | `{}` | 按当前配置启动波束形成器 |
 | `stop` | `{}` | 停止波束形成器并复位硬件 |
-| `reset` | `{}` | 停止后按当前配置重启 |
+| `reset` | `{}` | 按当前内存配置停止并重启波束形成器 |
+| `restart_server` | `{}` | 重启 server 进程以重新加载配置文件和模型 |
 | `change_beamformer` | `{"beamformer":"mvdr"}` | 切换算法: `mvdr`, `cbf`, `dcrcb`, `no_bf`; `no_bf` 可带 `channel` 选择直通通道 |
 | `change_scan_taper` | `{"taper":"chebyshev","sidelobe_level_db":"30"}` | 选择 CBF 扫描幅度加权: `none`, `chebyshev` |
 | `redirect` | `{"alt":"44.32","az":"-121.34"}` | 修改指向 |
@@ -289,7 +290,19 @@
 请求 `params`: 无 (`{}`).
 响应 `params`: 无.
 
-按当前配置停止并重启波束形成器. 错误: `4` 停止或重启失败.
+按当前内存配置停止并重启波束形成器, 不会重新读取 JSON 配置文件或推理模型. 错误: `4` 停止或重启失败.
+
+##### `restart_server`
+
+请求 `params`: 无 (`{}`).
+
+响应 `params`:
+
+| 字段 | 值 |
+| :--- | :--- |
+| `state` | `"restarting"` |
+
+安排重启 `beamedge-server` 进程, 并在进程退出前返回响应. systemd 模式下 `beamedge-server.service` 处于活动状态时重启该服务; 否则停止当前进程并通过 `scripts/runtime/run_server.sh` 重新启动. 客户端应在服务重新监听后重连. 在 `set_array_config`, `set_fir_config` 或模型上传返回 `next_start`/`restart_required` 后使用该命令使配置生效. 错误: `6` 安排重启失败.
 
 ##### `change_beamformer`
 

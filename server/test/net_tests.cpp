@@ -339,6 +339,15 @@ namespace
         CHECK(header.request_id == 67);
         CHECK(nlohmann::json::parse(std::string(payload.begin(), payload.end()))["ok"].get<bool>());
 
+        send_request(68, R"({"cmd":"restart_server","params":{}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 68);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(response["ok"].get<bool>());
+            CHECK(response["params"]["state"].get<std::string>() == "restarting");
+        }
+
         beamedge::net::BfDataHeader bf;
         bf.sample_rate_millihz = 10000000;
         bf.sample_count = 4;
