@@ -75,6 +75,12 @@ namespace beamedge
                     this->running_ = true;
                     return Ok();
                 }
+                if (cmd == "restart_server")
+                {
+                    ControlResult result = Ok();
+                    result.params["state"] = "restarting";
+                    return result;
+                }
                 if (cmd == "change_beamformer")
                 {
                     if (!params.contains("beamformer") || !params["beamformer"].is_string())
