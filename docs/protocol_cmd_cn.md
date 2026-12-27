@@ -404,7 +404,7 @@
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
+使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
 
 ##### `disable_scan`
 
@@ -551,7 +551,7 @@ spl_dB = min_power_mdb / 1000
 - 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算, 并使用 `enable_scan` 选择的频率计权 (`Z` 不记权, `A` 或 `B`); 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
 - 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
-- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
+- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
 
 ## 7. INFERENCE_DATA
 

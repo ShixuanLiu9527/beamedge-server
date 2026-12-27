@@ -6,18 +6,21 @@
 namespace beamedge
 {
     /**
-     * @brief Monotonic rate limiter based on steady_clock.
+     * @brief Monotonic average-rate limiter based on steady_clock.
      *
-     * @note Allow() returns true on the first call after construction or Reset(),
-     * @note then at most once per [period].
+     * @note Allow() returns true on the first call after construction or Reset().
+     * @note Subsequent slots follow a fixed-period deadline schedule, so a caller
+     * @note ticking faster than the target rate averages one Allow() per [period]
+     * @note instead of rounding down to every Nth call. Missed slots are skipped
+     * @note without bursting.
      * @note Not thread-safe: use one instance from one thread.
      */
     class RateLimiter
     {
     private:
-        std::chrono::steady_clock::duration period_; /* minimum interval between two allowed calls */
-        std::chrono::steady_clock::time_point last_; /* time of the last allowed call */
-        bool has_last_ = false;                      /* false: next Allow() passes immediately */
+        std::chrono::steady_clock::duration period_; /* target interval between allowed calls */
+        std::chrono::steady_clock::time_point next_; /* earliest time of the next allowed slot */
+        bool has_next_ = false;                      /* false: next Allow() passes immediately */
 
     public:
         template <typename Rep, typename Period>
@@ -27,27 +30,31 @@ namespace beamedge
         }
 
         /**
-         * @brief Try to acquire a slot.
+         * @brief Try to acquire the next scheduled slot.
          *
-         * @retval true: allowed now (the internal timestamp is updated).
+         * @retval true: allowed now (advances the deadline schedule).
          * @retval false: too early, try again later.
          */
         bool Allow()
         {
             const auto now = std::chrono::steady_clock::now();
-            if (!this->has_last_ || now - this->last_ >= this->period_)
+            if (!this->has_next_)
             {
-                this->last_ = now;
-                this->has_last_ = true;
+                this->next_ = now + this->period_;
+                this->has_next_ = true;
                 return true;
             }
-            return false;
+            if (now < this->next_)
+                return false;
+            const auto missed = (now - this->next_) / this->period_ + 1;
+            this->next_ += this->period_ * missed;
+            return true;
         }
 
         /** @brief Make the next Allow() pass immediately. */
         void Reset()
         {
-            this->has_last_ = false;
+            this->has_next_ = false;
         }
     };
 }

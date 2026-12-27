@@ -102,7 +102,7 @@ namespace beamedge
         ScanTaperType scan_taper_type;                          /* controlled by mut_scan_opt */
         double scan_taper_sidelobe_db;                          /* controlled by mut_scan_opt */
         ScanWeighting scan_weighting;                           /* controlled by mut_scan_opt */
-        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
+        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (average at most SCAN_MAX_RATE_HZ per second) */
         std::atomic<uint64_t> scan_options_generation{0};       /* incremented when points/alt_min/wave velocity change */
         std::mutex mut_scan_snapshot;                           /* protects scan_snapshot */
         std::shared_ptr<const ScanFrameSnapshot> scan_snapshot; /* published scan frame for the scan thread */

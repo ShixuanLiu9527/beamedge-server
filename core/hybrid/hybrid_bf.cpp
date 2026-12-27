@@ -1122,7 +1122,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
     beamedge::SignalData signal;
     std::vector<std::vector<double>> fir_coefficients; /* Coefficient of FIR filter bank, [channel][point] */
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
-    /* Scan snapshot throttle: first capture happens immediately. */
+    /* Scan snapshot throttle: first capture happens immediately, then fixed-period average cadence. */
     beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / SCAN_MAX_RATE_HZ));
     std::vector<beamedge::ScanSpectrumSnapshot> pending_scan_spectra;
 #if BEAMEDGE_DEBUG
