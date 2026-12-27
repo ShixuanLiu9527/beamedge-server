@@ -85,6 +85,12 @@ namespace beamedge
          */
         bool ResetHardwareBeamformer();
 
+        /** @brief Park ADC/CBUF/predelay/FIR/DMA in a low-power state while no client is attached. */
+        bool SuspendFpgaForIdle();
+
+        /** @brief Restore FPGA IPs from the idle low-power state and resume acquisition. */
+        bool ResumeFpgaFromIdle();
+
         /* Thread parameters */
         std::mutex mut; /* Global mutex lock */
 
@@ -122,6 +128,14 @@ namespace beamedge
         std::mutex mut_fir;                            /* Protects pending_fir_job */
         std::condition_variable fir_cv;                /* FIR worker wake condition [controlled by mut_fir] */
         std::shared_ptr<FirJob> pending_fir_job;       /* Latest unsolved response job [protected by mut_fir] */
+
+        /* Idle gating when no network consumer is attached. */
+        std::mutex mut_power;                          /* Protects idle wait predicates */
+        std::condition_variable power_cv;              /* Wakes acquisition/DMA listeners on consumer changes [controlled by mut_power] */
+        std::mutex mut_fpga;                           /* Serializes FPGA I/O with idle suspend/resume */
+        std::atomic<bool> fpga_idle_suspended{false};  /* FPGA IPs parked in low-power idle state */
+        double configured_fs_ = 0.0;                   /* Sampling frequency for idle resume [protected by mut_fpga] */
+        std::vector<int> predelay_count_;              /* Current predelay counts for idle resume [protected by mut_fpga] */
         std::atomic<double> hw_fs{0.0};                 /* Hardware sampling frequency, calculate by SCI register */
         double bf_freq__lo;                             /* Bandpass lower boundary (Hz), set at start, read-only afterwards */
         double bf_freq__hi;                             /* Bandpass upper boundary (Hz), set at start, read-only afterwards */
@@ -140,6 +154,7 @@ namespace beamedge
         std::atomic<bool> system_run{false};               /* acquisition + worker threads enable */
         std::atomic<bool> bf_enable{false};                /* main beamforming path enable (independent from scan) */
         std::atomic<bool> bf_irq{false};                   /* DMA Interrupt flag */
+        std::atomic<bool> bf_read_reset{false};            /* Reset DMA read index after an idle/resume gap */
         std::atomic<int> bf_cycle_us{0};                   /* = desc_cycle_us / 10 */
         std::atomic<int> cbuf_cycle_us{0};                 /* Circular-buffer status polling interval, us */
         std::atomic<uint32_t> cbuf_queue_size;             /* MAX size of circular buffer queue */
@@ -191,6 +206,9 @@ namespace beamedge
 
         /** @brief Run model inference when woken by the BF result thread. */
         void thread_inference();
+
+        /** @brief True when no optional consumer gate is configured or it currently allows work. */
+        bool HasActiveConsumer() const;
 
     public:
         HybridBeamformer();
@@ -252,6 +270,14 @@ namespace beamedge
          * @note Call before run(); must be non-blocking.
          */
         void SetConsumerGate(std::function<bool()> gate);
+
+        /**
+         * @brief Wake or idle acquisition/DSP workers and FPGA IPs when a client connects or disconnects.
+         *
+         * @note Without an attached consumer no DSP output can be delivered, so acquisition
+         * @note and algorithm threads block and FPGA acquisition/filter/DMA IPs are parked.
+         */
+        void NotifyConsumerChanged(bool connected);
 
         bool InferenceReady() const { return this->inference_ready.load(); }
         double HardwareSamplingFrequency();

@@ -309,6 +309,8 @@ beamedge::ServerCore::ServerCore() = default;
 
 beamedge::ServerCore::~ServerCore()
 {
+    if (this->publisher_)
+        this->publisher_->SetSessionChangedCallback(nullptr);
     this->Stop();
     this->CloseModelUpload(true);
 }
@@ -797,7 +799,14 @@ void beamedge::ServerCore::Stop()
 
 void beamedge::ServerCore::SetPublisher(const std::shared_ptr<net::FramePublisher> &publisher)
 {
+    if (this->publisher_ && this->publisher_ != publisher)
+        this->publisher_->SetSessionChangedCallback(nullptr);
     this->publisher_ = publisher;
+    if (this->publisher_)
+    {
+        this->publisher_->SetSessionChangedCallback([this](bool connected)
+                                                    { this->beamformer_.NotifyConsumerChanged(connected); });
+    }
 }
 
 void beamedge::ServerCore::UpdateBeamformerState(const std::string &name, int no_bf_channel)

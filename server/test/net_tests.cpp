@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -182,6 +183,16 @@ namespace
         std::thread io_thread([&]()
                               { server.Io().run(); });
 
+        std::atomic<int> connected_events{0};
+        std::atomic<int> disconnected_events{0};
+        server.Publisher()->SetSessionChangedCallback([&](bool connected)
+        {
+            if (connected)
+                ++connected_events;
+            else
+                ++disconnected_events;
+        });
+
         asio::io_context client_io;
         asio::ip::tcp::socket client(client_io);
         asio::error_code ec;
@@ -254,6 +265,7 @@ namespace
         for (int i = 0; i < 50 && !server.Publisher()->HasSession(); i++)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         CHECK(server.Publisher()->HasSession());
+        CHECK(connected_events.load() == 1);
 
         send_request(4, R"({"cmd":"enable_scan","params":{"points":"100","alt_min":"0.5"}})");
         CHECK(read_one(&header, &payload));
@@ -417,6 +429,7 @@ namespace
         asio::post(server.Io(), [&]()
                    { server.Stop(); });
         io_thread.join();
+        CHECK(disconnected_events.load() == 1);
     }
 }
 
