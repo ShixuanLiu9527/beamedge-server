@@ -142,7 +142,7 @@ $$
 频点 `k` 使用的协方差矩阵 `R(k)` 经过频域平滑, 平滑权重之和为 1, 因此带内功率
 总和保持不变.
 
-**CBF 扫描** (`enable_scan` 时 `algorithm="cbf"`):
+**CBF 扫描** (`enable_scan`):
 
 - 空间加权向量归一化满足权重之和为 1:
 
@@ -178,43 +178,8 @@ $$
 `P_k^CBF(s) = E[|X_s(k)|^2]`. 对于来自方向 `s` 的相干平面波, 各通道频谱经导向
 对齐并由归一化加权合成后, `P_k^CBF(s) ≈ |X_s(k)|^2`.
 
-**MVDR-DL / Capon 扫描** (默认 `algorithm="mvdr_dl"`):
-
-- 使用原始导向矢量 `a_{k,s}`, 不做加权归一化.
-- 通过对角加载将条件数限制在 `10^3`:
-
-$$
-\lambda_k
-=\max\left(0,\frac{\lambda_{\max}(\mathbf{R}(k))}{10^3}
--\lambda_{\min}(\mathbf{R}(k))\right),
-\qquad
-\mathbf{R}_{\mathrm{loaded}}(k)=\mathbf{R}(k)+\lambda_k\mathbf{I}
-$$
-
-- 单频点 Capon 功率为:
-
-$$
-P_k^{\mathrm{MVDR}}(s)
-=\frac{1}{\mathbf{a}_{k,s}^H\mathbf{R}_{\mathrm{loaded}}(k)^{-1}\mathbf{a}_{k,s}}
-$$
-
-- 如果协方差尚未累计满 `M` 次更新 (`update_count < M`), 或某个频点的特征分解/
-  分母无效, 该频点回退到均匀 CBF:
-
-$$
-P_k^{\mathrm{fallback}}(s)
-=\frac{1}{M^2}\mathbf{a}_{k,s}^H\mathbf{R}(k)\mathbf{a}_{k,s}
-$$
-
-- 扫描总功率为:
-
-$$
-P_{\mathrm{scan}}(s)=\sum_{k\in\mathcal{B}}P_k(s)
-$$
-
-在高信噪比平面波的声源峰值方向上, `P_k^MVDR(s) ≈ |X_s(k)|^2`; 残余噪声和对角
-加载会带来少量偏置, 低信噪比时更明显. 因此基于 Parseval 的 SPL 标定公式同时
-适用于 CBF 和 MVDR-DL 扫描功率.
+扫描路径使用上述 CBF 功率估计. `enable_scan` 中的 `algorithm` 字段会被忽略,
+扫描始终使用 CBF.
 
 ### 5.1.1 CBF 扫描功率的高效维护
 
@@ -290,8 +255,8 @@ $$
 各一个相邻频点), 按扫描输出节拍与扫描元数据一起批量发布; 扫描线程按时间顺序用
 上述递推处理每个数据块, 并复用共享 worker 线程池; CBF 投影只在扫描路径中计算.
 
-只有主波束形成器或 MVDR-DL 扫描需要时才更新协方差矩阵; 仅扫描的 CBF 模式跳过
-协方差矩阵更新, 直接使用已计算的频谱进行扫描更新. 创建新的扫描权计划, 拟合参数
+只有主波束形成器需要时才更新协方差矩阵; 仅扫描模式跳过协方差矩阵更新, 直接
+使用已计算的频谱进行扫描更新. 创建新的扫描权计划, 拟合参数
 变化, 或数据块 epoch 不连续时, 如果存在协方差快照则由该帧协方差快照初始化
 `p_t(k)`, 仅扫描 CBF 模式下则由最新数据块频谱初始化:
 
@@ -326,8 +291,8 @@ P_{\mathrm{scan},w}(s)
 G_w(f_k)=10^{L_w(f_k)/10}
 $$
 
-其中 `P_k(s)` 是单频点 CBF 或 MVDR-DL 扫描功率, `L_w(f_k)` 是频点处的计权响应
-(dB). 同一组频点权重同时适用于 CBF 和 MVDR-DL 扫描, SPL 标定偏移不变.
+其中 `P_k(s)` 是单频点 CBF 扫描功率, `L_w(f_k)` 是频点处的计权响应 (dB). SPL
+标定偏移不变.
 
 - **Z 计权**: 所有频率 `L_Z(f) = 0 dB`, `G_Z(f) = 1`, 即不记权 (平坦响应).
 - **A 计权** (IEC 61672):

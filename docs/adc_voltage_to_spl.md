@@ -147,7 +147,7 @@ $$
 The covariance matrix `R(k)` used at bin `k` is frequency-smoothed with weights
 summing to one, preserving the summed in-band power.
 
-**CBF scan** (`enable_scan` with `algorithm="cbf"`):
+**CBF scan** (`enable_scan`):
 
 - The spatial taper vector is normalized so that its weights sum to one:
 
@@ -185,44 +185,8 @@ time-smoothed covariance used by the server, `P_k^CBF(s) = E[|X_s(k)|^2]`.
 For a coherent plane wave from direction `s`, the channel spectra align after
 steering and the normalized taper yields `P_k^CBF(s) ≈ |X_s(k)|^2`.
 
-**MVDR-DL / Capon scan** (default `algorithm="mvdr_dl"`):
-
-- Use raw steering `a_{k,s}` without taper normalization.
-- Diagonal loading caps the condition number at `10^3`:
-
-$$
-\lambda_k
-=\max\left(0,\frac{\lambda_{\max}(\mathbf{R}(k))}{10^3}
--\lambda_{\min}(\mathbf{R}(k))\right),
-\qquad
-\mathbf{R}_{\mathrm{loaded}}(k)=\mathbf{R}(k)+\lambda_k\mathbf{I}
-$$
-
-- The per-bin Capon power is:
-
-$$
-P_k^{\mathrm{MVDR}}(s)
-=\frac{1}{\mathbf{a}_{k,s}^H\mathbf{R}_{\mathrm{loaded}}(k)^{-1}\mathbf{a}_{k,s}}
-$$
-
-- If the covariance has not accumulated `M` updates (`update_count < M`), or a
-  bin's eigensystem/denominator is invalid, that bin falls back to uniform CBF:
-
-$$
-P_k^{\mathrm{fallback}}(s)
-=\frac{1}{M^2}\mathbf{a}_{k,s}^H\mathbf{R}(k)\mathbf{a}_{k,s}
-$$
-
-- The total scan power is:
-
-$$
-P_{\mathrm{scan}}(s)=\sum_{k\in\mathcal{B}}P_k(s)
-$$
-
-At a high-SNR plane-wave source peak, `P_k^MVDR(s) ≈ |X_s(k)|^2`; residual noise
-and diagonal loading add a small bias, especially at low SNR. The
-Parseval-based SPL calibration therefore applies to both CBF and MVDR-DL scan
-power.
+The scan path uses this CBF power estimator. The `algorithm` field in
+`enable_scan` is ignored; scanning always uses CBF.
 
 ### 5.1.1 Efficient CBF Scan Power Maintenance
 
@@ -306,9 +270,9 @@ on each side), publishing them in batches with scan metadata at the scan output
 cadence. The scan thread processes each block in order with the recurrence above
 using the shared worker pool; CBF projections run only in the scan path.
 
-Covariance matrices are updated only when the main beamformer or MVDR-DL scan
-needs them; scan-only CBF mode skips covariance matrix updates and keeps the
-computed spectra for scan updates. When a new scan weight plan is created, the
+Covariance matrices are updated only when the main beamformer needs them;
+scan-only CBF mode skips covariance matrix updates and keeps the computed spectra
+for scan updates. When a new scan weight plan is created, the
 fitting parameters change, or block epochs are discontinuous, `p_t(k)` is
 initialized from the frame's covariance snapshot when covariance is available,
 or from the latest block spectrum in scan-only CBF mode:
@@ -345,9 +309,8 @@ P_{\mathrm{scan},w}(s)
 G_w(f_k)=10^{L_w(f_k)/10}
 $$
 
-where `P_k(s)` is the per-bin CBF or MVDR-DL scan power and `L_w(f_k)` is the
-weighting response in dB. The same bin weights apply to both CBF and MVDR-DL
-scan; the SPL calibration offset is unchanged.
+where `P_k(s)` is the per-bin CBF scan power and `L_w(f_k)` is the weighting
+response in dB. The SPL calibration offset is unchanged.
 
 - **Z weighting**: `L_Z(f) = 0 dB` and `G_Z(f) = 1` at all frequencies; this is
   the unweighted (flat) response.

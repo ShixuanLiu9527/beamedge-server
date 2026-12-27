@@ -158,7 +158,7 @@ Update state:
 | `validate_config` | partial algorithm parameters | validate candidate algorithm parameters without applying |
 | `change_algorithm_parameters` | partial algorithm parameters | validate, apply and restart with the requested parameters |
 | `read_algorithm_parameters` | `{}` | read current algorithm parameters |
-| `enable_scan` | `{"points":"70","alt_min":"15.0","algorithm":"mvdr_dl"}` | configure and enable scan frame push |
+| `enable_scan` | `{"points":"70","alt_min":"15.0"}` | configure and enable CBF scan frame push |
 | `disable_scan` | `{}` | disable scan frame push |
 | `get_status` | `{}` | running/scan/inference/update status |
 | `get_array_config` | `{}` | return the saved `array_config.json` as `params.array_config` |
@@ -242,7 +242,7 @@ Response `params`:
 | `fs` | configured sampling frequency |
 | `scan_points` | configured scan grid `points` |
 | `scan_alt_min` | configured scan minimum altitude in degrees |
-| `scan_algorithm` | `"mvdr_dl"` or `"cbf"` |
+| `scan_algorithm` | always `"cbf"` |
 | `scan_taper` | CBF scan amplitude taper type: `"none"` or `"chebyshev"` |
 | `scan_taper_sidelobe_level_db` | Chebyshev scan taper target sidelobe attenuation in dB |
 | `scan_weighting` | scan SPL frequency weighting: `"Z"` (unweighted), `"A"` or `"B"` |
@@ -391,7 +391,7 @@ Response `params`:
 | `taper` | current taper type |
 | `sidelobe_level_db` | current Chebyshev sidelobe attenuation in dB |
 
-Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window mapped by normalized element distance from the array center and normalized to sum to 1. The beamformer is not restarted; when scan is enabled, the taper applies to subsequent scan updates. MVDR-DL scan mode remains adaptive and does not use the fixed amplitude taper. Default: `chebyshev`, `30` dB. Errors: `3` invalid taper or sidelobe level; `6` scan options failed.
+Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window mapped by normalized element distance from the array center and normalized to sum to 1. The beamformer is not restarted; when scan is enabled, the taper applies to subsequent scan updates. Default: `chebyshev`, `30` dB. Errors: `3` invalid taper or sidelobe level; `6` scan options failed.
 
 ##### `enable_scan`
 
@@ -399,12 +399,12 @@ Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window map
 | :--- | :--- | :--- | :--- |
 | `points` | string | yes | scan grid half-count, integer in `[1, 10000]` |
 | `alt_min` | string | yes | minimum altitude in degrees, in `[1.0, 90.0]` |
-| `algorithm` | string | no | `"mvdr_dl"` (default) or `"cbf"` |
+| `algorithm` | ignored | no | ignored; scanning always uses CBF |
 | `weighting` | string | no | scan SPL frequency weighting: `"Z"` (unweighted, default), `"A"` or `"B"`; omitted keeps the current value |
 
 Response `params`: none.
 
-Updates scan grid, algorithm and frequency weighting options using the current `wave_velocity` and enables `SCAN_DATA` push. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to both CBF and MVDR-DL scan power; `"Z"` means no frequency weighting. MVDR-DL falls back to uniform CBF per frequency bin when the loaded solve fails. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to at most `SCAN_MAX_RATE_HZ` (60 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
+Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to at most `SCAN_MAX_RATE_HZ` (60 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
 
 ##### `disable_scan`
 

@@ -38,7 +38,6 @@ beamedge::HybridBeamformer::HybridBeamformer()
         this->scan_points_in_hemisphere = DEFAULT_SCANNING_POINTS_IN_HALF;
         this->scan_alt_min = DEFAULT_SCANNING_ALTITUDE_MIN;
         this->scan_wave_velocity = DEFAULT_WAVE_VELOCITY;
-        this->scan_use_mvdr_dl = true;
         this->scan_taper_type = DEFAULT_SCAN_TAPER_TYPE;
         this->scan_taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
         this->scan_weighting = DEFAULT_SCAN_WEIGHTING;
@@ -189,12 +188,6 @@ bool beamedge::HybridBeamformer::ScanSwitch() const
     return this->scan_enable.load();
 }
 
-bool beamedge::HybridBeamformer::ScanUsesMvdrDl()
-{
-    std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
-    return this->scan_use_mvdr_dl;
-}
-
 bool beamedge::HybridBeamformer::SetScanEnabled(bool enable, const beamedge::HybridBeamformerConfig &config)
 {
     if (enable)
@@ -317,12 +310,6 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
                                     &this->scan_alt,
                                     &this->scan_az);
             this->scan_wave_velocity = wave_velocity;
-            changed = true;
-            weights_changed = true;
-        }
-        if (config.use_mvdr_dl != this->scan_use_mvdr_dl)
-        {
-            this->scan_use_mvdr_dl = config.use_mvdr_dl;
             changed = true;
             weights_changed = true;
         }
@@ -749,7 +736,6 @@ void beamedge::HybridBeamformer::thread_scan()
     std::shared_ptr<const beamedge::ScanFrameSnapshot> scan_frame;
     std::vector<double> alt, az, _scan_result;
     double wave_velocity = 0.0, power_range = 0.0, alt_min = 0.0;
-    bool use_mvdr_dl = true;
     ScanTaperType taper_type = DEFAULT_SCAN_TAPER_TYPE;
     double taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
     ScanWeighting weighting = DEFAULT_SCAN_WEIGHTING;
@@ -785,7 +771,6 @@ void beamedge::HybridBeamformer::thread_scan()
             alt = this->scan_alt;
             az = this->scan_az;
             wave_velocity = this->scan_wave_velocity;
-            use_mvdr_dl = this->scan_use_mvdr_dl;
             taper_type = this->scan_taper_type;
             taper_sidelobe_db = this->scan_taper_sidelobe_db;
             weighting = this->scan_weighting;
@@ -816,7 +801,6 @@ void beamedge::HybridBeamformer::thread_scan()
                                                               alt,
                                                               az,
                                                               wave_velocity,
-                                                              use_mvdr_dl,
                                                               taper_type,
                                                               taper_sidelobe_db,
                                                               weighting,
@@ -1178,9 +1162,8 @@ void beamedge::HybridBeamformer::thread_algorithm()
             const bool scan_active = this->scan_enable.load() &&
                                      (!this->consumer_gate_ || this->consumer_gate_());
             const bool bf_active = this->bf_enable.load();
-            /* CBF-only scan and no_bf pass-through can use spectra without covariance; MVDR scan and adaptive BF need covariance. */
-            const bool need_covariance = (bf_active && !bypass_beamforming) ||
-                                         (scan_active && this->ScanUsesMvdrDl());
+            /* Scan CBF and no_bf pass-through can use spectra without covariance; adaptive BF needs covariance. */
+            const bool need_covariance = bf_active && !bypass_beamforming;
             /* Step 2: Compute channel spectra (FFT) and, when needed, update covariance matrices. */
             this->bf->UpdateSignalSpectrum();
             if (need_covariance)
