@@ -52,8 +52,8 @@ Processing pipeline:
 6. **Networking** - control requests and binary data frames are multiplexed over a single TCP session.
 
 When no control client is connected, acquisition and DSP workers suspend
-automatically and resume when a client connects, avoiding unnecessary CPU
-work while the server is idle.
+automatically and the FPGA ADC/CBUF/predelay/FIR/DMA IPs are parked in an idle
+low-power state; both resume when a client connects.
 
 ## Requirements
 

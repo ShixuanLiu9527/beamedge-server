@@ -85,6 +85,12 @@ namespace beamedge
          */
         bool ResetHardwareBeamformer();
 
+        /** @brief Park ADC/CBUF/predelay/FIR/DMA in a low-power state while no client is attached. */
+        bool SuspendFpgaForIdle();
+
+        /** @brief Restore FPGA IPs from the idle low-power state and resume acquisition. */
+        bool ResumeFpgaFromIdle();
+
         /* Thread parameters */
         std::mutex mut; /* Global mutex lock */
 
@@ -126,6 +132,10 @@ namespace beamedge
         /* Idle gating when no network consumer is attached. */
         std::mutex mut_power;                          /* Protects idle wait predicates */
         std::condition_variable power_cv;              /* Wakes acquisition/DMA listeners on consumer changes [controlled by mut_power] */
+        std::mutex mut_fpga;                           /* Serializes FPGA I/O with idle suspend/resume */
+        std::atomic<bool> fpga_idle_suspended{false};  /* FPGA IPs parked in low-power idle state */
+        double configured_fs_ = 0.0;                   /* Sampling frequency for idle resume [protected by mut_fpga] */
+        std::vector<int> predelay_count_;              /* Current predelay counts for idle resume [protected by mut_fpga] */
         std::atomic<double> hw_fs{0.0};                 /* Hardware sampling frequency, calculate by SCI register */
         double bf_freq__lo;                             /* Bandpass lower boundary (Hz), set at start, read-only afterwards */
         double bf_freq__hi;                             /* Bandpass upper boundary (Hz), set at start, read-only afterwards */
@@ -262,10 +272,10 @@ namespace beamedge
         void SetConsumerGate(std::function<bool()> gate);
 
         /**
-         * @brief Wake or idle acquisition/DSP workers when a client connects or disconnects.
+         * @brief Wake or idle acquisition/DSP workers and FPGA IPs when a client connects or disconnects.
          *
          * @note Without an attached consumer no DSP output can be delivered, so acquisition
-         * @note and algorithm threads block instead of processing frames.
+         * @note and algorithm threads block and FPGA acquisition/filter/DMA IPs are parked.
          */
         void NotifyConsumerChanged(bool connected);
 

@@ -126,6 +126,7 @@ void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
 {
     if (connected)
     {
+        this->ResumeFpgaFromIdle();
         this->bf_read_reset.store(true);
     }
     else
@@ -136,11 +137,32 @@ void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
             std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
             this->pending_fir_job.reset();
         }
+        {
+            std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+            this->array_signals.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
+            this->scan_snapshot.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+        }
+        this->algorithm_cv.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
+        }
+        this->power_cv.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(this->mut_scan_wait); /* LOCK */
+        }
+        this->scan_cv.notify_all();
+        if (this->system_run.load())
+            this->SuspendFpgaForIdle();
+        return;
     }
     {
         std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
-        if (!connected)
-            this->array_signals.clear();
     }
     this->algorithm_cv.notify_all();
     {
@@ -482,8 +504,82 @@ bool beamedge::HybridBeamformer::ResetHardwareBeamformer()
     retval &= beamedge::FPGA_API__FIR__ResetFIR(this->controller.get());             /* Reset FIR Filter Bank */
     retval &= beamedge::FPGA_API__DMA__ResetDMA(this->controller.get());             /* Reset AXI DMA */
     HYBRID_LOG(V_DEBUG) << "Reset hardware beamformer [done].";
+    this->fpga_idle_suspended.store(false);
     this->system_run.store(false);
     return retval;
+}
+
+bool beamedge::HybridBeamformer::SuspendFpgaForIdle()
+{
+    std::lock_guard<std::mutex> lock(this->mut_fpga); /* LOCK */
+    if (this->fpga_idle_suspended.load())
+        return true;
+    bool ok = true;
+    try
+    {
+        /* Stop producers first, then filter and DMA consumers. */
+        ok &= beamedge::FPGA_API__ADC__ResetADC(this->controller.get());
+        ok &= beamedge::FPGA_API__CBUF__ResetCircularBuffer(this->controller.get());
+        ok &= beamedge::FPGA_API__FIR__RunningControl(this->controller.get(), false);
+        ok &= beamedge::FPGA_API__DMA__ResetDMA(this->controller.get());
+        ok &= beamedge::FPGA_API__PDLY__ResetPredelay(this->controller.get());
+    }
+    catch (const std::exception &e)
+    {
+        HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::SuspendFpgaForIdle] " << e.what();
+        ok = false;
+    }
+    this->fpga_idle_suspended.store(true);
+    if (!ok)
+    {
+        HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::SuspendFpgaForIdle] FPGA idle suspend failed.";
+    }
+    return ok;
+}
+
+bool beamedge::HybridBeamformer::ResumeFpgaFromIdle()
+{
+    std::lock_guard<std::mutex> lock(this->mut_fpga); /* LOCK */
+    if (!this->fpga_idle_suspended.load())
+        return true;
+    std::vector<beamedge::ScatterGatherDescriptor> descriptors;
+    {
+        std::lock_guard<std::mutex> state_lock(this->mut); /* LOCK */
+        descriptors = this->fpga_state_->dma_descriptors;
+    }
+    bool ok = !descriptors.empty() &&
+              this->predelay_count_.size() == ADC_CHANNEL_NUMBER &&
+              std::isfinite(this->configured_fs_) &&
+              this->configured_fs_ > 0.0;
+    try
+    {
+        if (ok)
+        {
+            /* Restore configuration and consumers before restarting the ADC stream. */
+            ok &= beamedge::FPGA_API__CBUF__ResetCircularBuffer(this->controller.get());
+            ok &= beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), this->predelay_count_);
+            ok &= beamedge::FPGA_API__DMA__StartScatterGatherDMA_S2MM(this->controller.get(),
+                                                                      descriptors,
+                                                                      true,
+                                                                      false);
+            ok &= beamedge::FPGA_API__FIR__RunningControl(this->controller.get(), true);
+            ok &= beamedge::FPGA_API__ADC__StartADC(this->controller.get(), this->configured_fs_);
+        }
+    }
+    catch (const std::exception &e)
+    {
+        HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::ResumeFpgaFromIdle] " << e.what();
+        ok = false;
+    }
+    if (!ok)
+    {
+        HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::ResumeFpgaFromIdle] FPGA idle resume failed.";
+        return false;
+    }
+    this->dma_current_desc.store(0xFFFFFFFF);
+    this->bf_irq.store(false);
+    this->fpga_idle_suspended.store(false);
+    return true;
 }
 
 bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge::HybridBeamformerConfig &config)
@@ -599,26 +695,33 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
         }
     }
 #endif
-    /* Step 5: System reset FPGA */
-    retval &= this->ResetHardwareBeamformer();
-    /* Step 6: Config FPGA */
-    /* - FPGA config step 1 - Config DMA */
-    retval &= beamedge::FPGA_API__DMA__StartScatterGatherDMA_S2MM(this->controller.get(),
-                                                                  _dma_descriptors,
-                                                                  true,
-                                                                  false); /* IOC interrupt is not used; completion is polled. */
-    /* - FPGA config step 2 - Config Pre-delay Unit */
-    retval &= beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), predelay_count);
-    /* - FPGA config step 3 - Enable FIR */
-    retval &= beamedge::FPGA_API__FIR__RunningControl(this->controller.get(), true);
-    /* - FPGA config step 4 - Load pass-through or zero FIR coefficients */
-    retval &= beamedge::FPGA_API__FIR__SetLengthAndCoefficients(this->controller.get(),
-                                                                &fir_coefficients,
-                                                                fir_initial_scale,
-                                                                fir_len);
-    /* - FPGA config step 5 - Start ADC */
-    retval &= beamedge::FPGA_API__ADC__StartADC(this->controller.get(), config.fs);
+    {
+        std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+        this->configured_fs_ = config.fs;
+        this->predelay_count_ = predelay_count;
+        /* Step 5: System reset FPGA */
+        retval &= this->ResetHardwareBeamformer();
+        /* Step 6: Config FPGA */
+        /* - FPGA config step 1 - Config DMA */
+        retval &= beamedge::FPGA_API__DMA__StartScatterGatherDMA_S2MM(this->controller.get(),
+                                                                      _dma_descriptors,
+                                                                      true,
+                                                                      false); /* IOC interrupt is not used; completion is polled. */
+        /* - FPGA config step 2 - Config Pre-delay Unit */
+        retval &= beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), predelay_count);
+        /* - FPGA config step 3 - Enable FIR */
+        retval &= beamedge::FPGA_API__FIR__RunningControl(this->controller.get(), true);
+        /* - FPGA config step 4 - Load pass-through or zero FIR coefficients */
+        retval &= beamedge::FPGA_API__FIR__SetLengthAndCoefficients(this->controller.get(),
+                                                                    &fir_coefficients,
+                                                                    fir_initial_scale,
+                                                                    fir_len);
+        /* - FPGA config step 5 - Start ADC */
+        retval &= beamedge::FPGA_API__ADC__StartADC(this->controller.get(), config.fs);
+    }
     RUNTIME_CHECK(retval, "hybrid_bf", " Cannot start beam former with config");
+    if (!this->HasActiveConsumer())
+        this->SuspendFpgaForIdle();
     /* Save target only after a successful start for ReDirect() rollback. */
     {
         std::lock_guard<std::mutex> lock(this->mut_alg); /* LOCK */
@@ -647,7 +750,13 @@ bool beamedge::HybridBeamformer::ReDirect(double alt, double az, double wave_vel
                                               true,
                                               &predelay_count,
                                               nullptr);
-        redirected = beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), predelay_count);
+        std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+        if (this->fpga_idle_suspended.load())
+            redirected = true;
+        else
+            redirected = beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), predelay_count);
+        if (redirected)
+            this->predelay_count_ = predelay_count;
     }
     catch (const std::exception &e)
     {
@@ -672,9 +781,18 @@ bool beamedge::HybridBeamformer::ReDirect(double alt, double az, double wave_vel
                                                   true,
                                                   &old_predelay_count,
                                                   nullptr);
-            if (!beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), old_predelay_count))
+            std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+            if (this->fpga_idle_suspended.load())
+            {
+                this->predelay_count_ = old_predelay_count;
+            }
+            else if (!beamedge::FPGA_API__PDLY__SetPredelay(this->controller.get(), old_predelay_count))
             {
                 HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::ReDirect] rollback PDLY write failed.";
+            }
+            else
+            {
+                this->predelay_count_ = old_predelay_count;
             }
         }
         catch (const std::exception &e)
@@ -785,6 +903,7 @@ bool beamedge::HybridBeamformer::stop()
     this->threads.clear();
     try
     {
+        std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
         return this->ResetHardwareBeamformer();
     }
     catch (const std::exception &e)
@@ -986,6 +1105,10 @@ void beamedge::HybridBeamformer::thread_listen_bf()
             continue;
         try
         {
+            std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+            if (this->fpga_idle_suspended.load() ||
+                !this->bf_enable.load() || !this->HasActiveConsumer())
+                continue;
             beamedge::FPGA_API__DMA__ReadCurrentDescriptor(this->controller.get(), &r_val);
             if (r_val != this->dma_current_desc.load())
             {
@@ -1031,18 +1154,22 @@ void beamedge::HybridBeamformer::thread_read_bf()
     auto process_desc = [&](const beamedge::ScatterGatherDescriptor &desc)
     {
         /* - Skip the whole frame when main BF is disabled or no consumer is attached. - */
-        if (!this->bf_enable.load())
-            return;
-        if (!this->HasActiveConsumer())
+        if (!this->bf_enable.load() || !this->HasActiveConsumer())
             return;
         try
         {
             /* - Read completed buffer from DDR - */
-            if (!beamedge::FPGA_API__DDR__ReadDDR(this->controller.get(),
-                                                  &buffer,
-                                                  desc.BUFFER_ADDRESS,
-                                                  desc.ALIGNMENT_2_BUFFER_SIZE))
-                return;
+            {
+                std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+                if (this->fpga_idle_suspended.load() ||
+                    !this->bf_enable.load() || !this->HasActiveConsumer())
+                    return;
+                if (!beamedge::FPGA_API__DDR__ReadDDR(this->controller.get(),
+                                                      &buffer,
+                                                      desc.BUFFER_ADDRESS,
+                                                      desc.ALIGNMENT_2_BUFFER_SIZE))
+                    return;
+            }
             HYBRID_LOG(V_DEBUG) << "Read bf result from buffer, with FPGA address ["
                                 << beamedge::Number2HexString(desc.BUFFER_ADDRESS) << "], size ["
                                 << desc.ALIGNMENT_2_BUFFER_SIZE << "]";
@@ -1166,48 +1293,60 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
         }
         /* - Check refreshed - */
         uint32_t r_val = 0;
+        bool allowed = false;
         try
         {
-            this->controller->dev__circular_buffer.ReadSingleRegisterBIT(beamedge::Circular_Buffer__Registers::CBUF_RS, 1, &r_val);
+            std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+            if (!this->fpga_idle_suspended.load() && this->HasActiveConsumer())
+            {
+                allowed = true;
+                this->controller->dev__circular_buffer.ReadSingleRegisterBIT(beamedge::Circular_Buffer__Registers::CBUF_RS, 1, &r_val);
 #if BEAMEDGE_DEBUG
-            printf("[debug] circular buffer CBUF_RS[1] = %d\n", r_val);
+                printf("[debug] circular buffer CBUF_RS[1] = %d\n", r_val);
 #endif
+            }
         }
         catch (const std::exception &e)
         {
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_listen_and_read_cbuf] " << e.what();
         }
-        if (r_val != 0x01)
+        if (!allowed || r_val != 0x01)
         {
             std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
             continue;
         }
         /* - Read circular buffer - */
+        beamedge::SignalData multi_channel_signal; /* signal data (from circular buffer) */
+        bool read_attempted = false;
+        bool read_ok = false;
         try
         {
-            beamedge::SignalData multi_channel_signal; /* signal data (from circular buffer) */
-            if (beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &multi_channel_signal))
+            std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+            if (!this->fpga_idle_suspended.load() && this->HasActiveConsumer())
             {
-                if (this->HasActiveConsumer())
-                {
-                    {
-                        std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
-                        this->array_signals.push_back(std::move(multi_channel_signal));
-                        /* - Pop the oldest data to avoid overflow - */
-                        if (this->array_signals.size() > this->cbuf_queue_size.load())
-                            this->array_signals.pop_front();
-                    }
-                    this->algorithm_cv.notify_all();
-                }
-            }
-            else
-            {
-                RUNTIME_CHECK(false, "hybrid_bf", " Cannot read circular buffer.");
+                read_attempted = true;
+                read_ok = beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &multi_channel_signal);
             }
         }
         catch (const std::exception &e)
         {
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_listen_and_read_cbuf]" << e.what();
+            read_ok = false;
+        }
+        if (read_attempted && !read_ok)
+        {
+            HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_listen_and_read_cbuf] Cannot read circular buffer.";
+        }
+        if (read_attempted && read_ok && this->HasActiveConsumer())
+        {
+            {
+                std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+                this->array_signals.push_back(std::move(multi_channel_signal));
+                /* - Pop the oldest data to avoid overflow - */
+                if (this->array_signals.size() > this->cbuf_queue_size.load())
+                    this->array_signals.pop_front();
+            }
+            this->algorithm_cv.notify_all();
         }
         /* Let the circular-buffer reset settle before polling for the next block. */
         std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
@@ -1351,10 +1490,16 @@ void beamedge::HybridBeamformer::thread_fir()
             if (debug_file_group >= DEBUG_DATA_GROUP_COUNT)
                 debug_file_group = 0;
 #endif
-            auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
-                                                                   &fir_coefficients,
-                                                                   max_abs);
-            RUNTIME_CHECK(status, "hybrid_bf", "FPGA operation failed.");
+            {
+                std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+                if (!this->system_run.load() || !this->bf_enable.load() ||
+                    !this->HasActiveConsumer() || this->fpga_idle_suspended.load())
+                    continue;
+                auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
+                                                                       &fir_coefficients,
+                                                                       max_abs);
+                RUNTIME_CHECK(status, "hybrid_bf", " FPGA operation failed.");
+            }
         }
         catch (const std::exception &e)
         {
