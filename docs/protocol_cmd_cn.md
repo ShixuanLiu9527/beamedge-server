@@ -361,7 +361,8 @@
 
 | 字段 | 说明 |
 | :--- | :--- |
-| `fs` | 采样率 Hz |
+| `fs` | 配置的采样率 Hz |
+| `hardware_fs` | 由 ADC SCI 寄存器计算的实际采样率 Hz; 可能与 `fs` 略有差异 (例如配置 `fs=80000` 时为 79872.204) |
 | `wave_velocity` | 声速 m/s |
 | `lower_frequency` | 频带下界 Hz |
 | `upper_frequency` | 频带上界 Hz |

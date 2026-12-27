@@ -197,6 +197,7 @@ namespace beamedge
                 {
                     ControlResult result = Ok();
                     result.params["fs"] = std::to_string(this->fs_.load());
+                    result.params["hardware_fs"] = std::to_string(this->fs_.load());
                     result.params["wave_velocity"] = std::to_string(this->wave_velocity_.load());
                     result.params["lower_frequency"] = std::to_string(this->freq_lo_.load());
                     result.params["upper_frequency"] = std::to_string(this->freq_hi_.load());
