@@ -7,6 +7,133 @@
 #include "algo/utils/math_utils.h"
 #include "misc/mt.h"
 
+namespace
+{
+    constexpr double DCRCB_LAMBDA_TOL = 1e-10;
+    constexpr int DCRCB_LAMBDA_MAX_ITERATIONS = 64;
+
+    /** @brief Evaluate the DCRCB loading equation and its derivative for a candidate lambda. */
+    double EvaluateDcrcbLambda(const Eigen::VectorXd &inv_gamma,
+                               const Eigen::VectorXd &zs2,
+                               double rho,
+                               double value,
+                               double *derivative)
+    {
+        double s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        for (Eigen::Index m = 0; m < inv_gamma.size(); ++m)
+        {
+            const double p = 1.0 / (inv_gamma(m) + value);
+            const double z2 = zs2(m);
+            const double p2 = p * p;
+            s1 += z2 * p;
+            s2 += z2 * p2;
+            s3 += z2 * p2 * p;
+        }
+        if (derivative != nullptr)
+        {
+            const double s1_cubed = s1 * s1 * s1;
+            const double numerator = 2.0 * (s2 * s2 - s3 * s1);
+            *derivative = (std::isfinite(s1_cubed) && s1_cubed != 0.0 && std::isfinite(numerator))
+                              ? numerator / s1_cubed
+                              : 0.0;
+        }
+        return s2 / (s1 * s1) - rho;
+    }
+
+    /** @brief Solve DCRCB's scalar loading equation with safeguarded Newton iterations. */
+    bool SolveDcrcbLambda(const Eigen::VectorXd &inv_gamma,
+                          const Eigen::VectorXd &zs2,
+                          double rho,
+                          double region_lo,
+                          double region_hi,
+                          double *result)
+    {
+        double left = region_lo;
+        double right = region_hi;
+        double f_left = EvaluateDcrcbLambda(inv_gamma, zs2, rho, left, nullptr);
+        double f_right = EvaluateDcrcbLambda(inv_gamma, zs2, rho, right, nullptr);
+        /* The lower endpoint can be a pole (lambda = -1 / max_eig). */
+        if (!std::isfinite(f_left))
+        {
+            left = std::nextafter(left, right);
+            f_left = EvaluateDcrcbLambda(inv_gamma, zs2, rho, left, nullptr);
+        }
+        if (!std::isfinite(f_right))
+        {
+            right = std::nextafter(right, left);
+            f_right = EvaluateDcrcbLambda(inv_gamma, zs2, rho, right, nullptr);
+        }
+        if (!std::isfinite(f_left) || !std::isfinite(f_right))
+            return false;
+        if (std::abs(f_left) < DCRCB_LAMBDA_TOL)
+        {
+            *result = left;
+            return true;
+        }
+        if (std::abs(f_right) < DCRCB_LAMBDA_TOL)
+        {
+            *result = right;
+            return true;
+        }
+        if (f_left * f_right > 0.0)
+            return false;
+
+        double x = 0.0;
+        if (!(x > left && x < right))
+            x = 0.5 * (left + right);
+        double derivative = 0.0;
+        double fx = EvaluateDcrcbLambda(inv_gamma, zs2, rho, x, &derivative);
+        if (!std::isfinite(fx))
+        {
+            x = 0.5 * (left + right);
+            fx = EvaluateDcrcbLambda(inv_gamma, zs2, rho, x, &derivative);
+            if (!std::isfinite(fx))
+                return false;
+        }
+        for (int iteration = 0; iteration < DCRCB_LAMBDA_MAX_ITERATIONS; ++iteration)
+        {
+            if (std::abs(fx) < DCRCB_LAMBDA_TOL)
+            {
+                *result = x;
+                return true;
+            }
+            /* Keep a sign-change bracket around the root. */
+            if ((f_left > 0.0 && fx > 0.0) || (f_left < 0.0 && fx < 0.0))
+            {
+                left = x;
+                f_left = fx;
+            }
+            else
+            {
+                right = x;
+                f_right = fx;
+            }
+            if (std::abs(right - left) <= DCRCB_LAMBDA_TOL)
+            {
+                *result = 0.5 * (left + right);
+                return true;
+            }
+            double next = 0.5 * (left + right);
+            if (std::isfinite(derivative) && derivative < 0.0)
+            {
+                const double newton = x - fx / derivative;
+                if (std::isfinite(newton) && newton > left && newton < right)
+                    next = newton;
+            }
+            x = next;
+            fx = EvaluateDcrcbLambda(inv_gamma, zs2, rho, x, &derivative);
+            if (!std::isfinite(fx))
+            {
+                x = 0.5 * (left + right);
+                fx = EvaluateDcrcbLambda(inv_gamma, zs2, rho, x, &derivative);
+                if (!std::isfinite(fx))
+                    return false;
+            }
+        }
+        return false;
+    }
+}
+
 /* ------------------------------------------------------------------------------ */
 /* ---------------------------------- DCRCB ------------------------------------- */
 /* ------------------------------------------------------------------------------ */
@@ -95,9 +222,10 @@ void beamedge::BF_DCRCB::CalculateOneFrequency(int freq_idx,
         iter.region_lo = std::nextafter(iter.region_lo, iter.region_hi);
         RUNTIME_CHECK(std::isfinite(iter.region_lo) && std::isfinite(iter.region_hi) && iter.region_hi > iter.region_lo,
                       "bf", " Invalid lambda region.");
-        /* - Iteration */
+        /* - Iteration: safeguarded Newton, falling back to bisection if needed. */
         double lambda; /* result lambda */
-        RUNTIME_CHECK(beamedge::BisectionIteration1D(iter, &lambda), "bf", " Lambda iteration failed.");
+        if (!SolveDcrcbLambda(inv_gamma, zs2, rho, iter.region_lo, iter.region_hi, &lambda))
+            RUNTIME_CHECK(beamedge::BisectionIteration1D(iter, &lambda), "bf", " Lambda iteration failed.");
 
         /** STEP 3: Get ps_hat. */
         /* - Apply (gamma.^-1 + lambda .* I).^-1 without materializing it: (U * D * U.H) * x = U * (D .* (U.H * x)). - */
