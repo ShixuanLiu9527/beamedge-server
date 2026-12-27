@@ -64,6 +64,7 @@
 #define SCAN_MAX_RATE_HZ 60                 /* Max scan update rate (snapshot capture + power map), Hz */
 #define SCAN_MAX_WORKER_CHUNKS 2            /* Max worker chunks per scan; leaves pool capacity for main BF */
 #define INFERENCE_MAX_RATE_HZ 10            /* Max inference trigger rate, Hz */
+#define POLL_MAX_RATE_HZ 100                /* Max CBUF/DMA status polling rate, Hz */
 /**
  * @}
  */

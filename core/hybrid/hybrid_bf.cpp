@@ -621,14 +621,15 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
         desc_cycle_us = static_cast<int>(1000000 * static_cast<double>(config.dma__buffer_points) / config.fs);
     }
     /* Step 2: Initialize loop cycle */
-    this->bf_cycle_us.store(std::max(1000, desc_cycle_us / 10));
+    constexpr int poll_min_interval_us = 1000000 / POLL_MAX_RATE_HZ;
+    this->bf_cycle_us.store(std::max({1000, poll_min_interval_us, desc_cycle_us / 10}));
     {
         /* Poll the circular buffer relative to its own refresh period, which is
-         * independent of the DMA block size derived from fs. Poll more frequently
-         * than a block refresh to reduce per-block detection latency. */
+         * independent of the DMA block size derived from fs, and cap the polling
+         * rate at POLL_MAX_RATE_HZ to limit CPU/PCIe wakeups. */
         const uint32_t cbuf_points = this->controller->dev__circular_buffer.SignalPoints();
         const int cbuf_refresh_us = static_cast<int>(1000000.0 * static_cast<double>(cbuf_points) / config.fs);
-        this->cbuf_cycle_us.store(std::max(250, std::min(500, cbuf_refresh_us / 32)));
+        this->cbuf_cycle_us.store(std::max(poll_min_interval_us, cbuf_refresh_us / 32));
     }
     HYBRID_LOG(V_DEBUG) << "DMA interrupt cycle time = " + std::to_string(this->bf_cycle_us.load()) + " us";
     HYBRID_LOG(V_DEBUG) << "Circular buffer interrupt cycle time = " + std::to_string(this->cbuf_cycle_us.load()) + " us";
