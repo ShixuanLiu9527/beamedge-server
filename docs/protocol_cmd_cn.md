@@ -235,7 +235,7 @@
 
 | 字段 | 说明 |
 | :--- | :--- |
-| `running` | 波束形成器运行中为 `"1"`, 否则 `"0"` |
+| `running` | 主波束形成路径启用时为 `"1"`, 否则 `"0"` |
 | `beamformer` | 当前算法名: `mvdr`, `cbf`, `dcrcb` 或 `no_bf` |
 | `no_bf_channel` | 当前选择的 `no_bf` 直通 ADC 通道名 (`A1`-`A8`, `B1`-`B8`), 初始为 `A1` |
 | `no_bf_channel_index` | 当前选择的 `no_bf` 直通通道索引 (`0`-`15`), 初始为 `0` |
@@ -246,7 +246,7 @@
 | `scan_taper` | CBF 扫描幅度加权类型: `"none"` 或 `"chebyshev"` |
 | `scan_taper_sidelobe_level_db` | Chebyshev 扫描加权目标旁瓣衰减 (dB) |
 | `scan_weighting` | 扫描 SPL 频率计权: `"Z"` (不记权), `"A"` 或 `"B"` |
-| `scan_enabled` | 扫描推送开启时为 `"1"`, 否则 `"0"` |
+| `scan_enabled` | 扫描推送开启时为 `"1"`, 否则 `"0"`; 与 `running` 相互独立 |
 | `inference_ready` | 推理可用时为 `"1"`, 否则 `"0"` |
 | `inference_tensor_length` | 输出 tensor 元素个数; 不可用时 `"0"` |
 | `inference_format` | `"q31"` |
@@ -276,21 +276,21 @@
 请求 `params`: 无 (`{}`).
 响应 `params`: 无.
 
-校验当前配置并启动 (或重启) 波束形成器. 错误: `3` 当前配置非法; `4` 启动失败.
+校验当前配置并启动主波束形成路径. 如果采集流水线已经以仅扫描模式运行, 则只启用主波束形成路径, 不中断扫描. 错误: `3` 当前配置非法; `4` 启动失败.
 
 ##### `stop`
 
 请求 `params`: 无 (`{}`).
 响应 `params`: 无.
 
-停止信号处理线程并复位硬件. 错误: `6` 停止失败.
+停止主波束形成路径 (权重/FIR 更新, `BF_DATA` 和推理). 如果扫描已关闭, 同时停止采集线程并复位硬件; 如果扫描仍开启, 则保留采集和扫描. 错误: `6` 停止失败.
 
 ##### `reset`
 
 请求 `params`: 无 (`{}`).
 响应 `params`: 无.
 
-按当前内存配置停止并重启波束形成器, 不会重新读取 JSON 配置文件或推理模型. 错误: `4` 停止或重启失败.
+按当前内存配置停止并重启波束形成器, 不会重新读取 JSON 配置文件或推理模型. 如果扫描已开启, 重启后扫描会恢复. 错误: `4` 停止或重启失败.
 
 ##### `restart_server`
 
@@ -404,14 +404,14 @@
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格, 算法和频率计权选项, 并开启 `SCAN_DATA` 推送. 频率计权按带内 FFT 频点作用于 CBF 和 MVDR-DL 两种扫描功率; `"Z"` 表示不记权. MVDR-DL 在求解失败时逐频点回退均匀 CBF. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项设置失败.
+使用当前 `wave_velocity` 更新扫描网格, 算法和频率计权选项, 并开启 `SCAN_DATA` 推送. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 和 MVDR-DL 两种扫描功率; `"Z"` 表示不记权. MVDR-DL 在求解失败时逐频点回退均匀 CBF. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
 
 ##### `disable_scan`
 
 请求 `params`: 无 (`{}`).
 响应 `params`: 无.
 
-关闭 `SCAN_DATA` 推送. 错误: 正常情况下无.
+关闭 `SCAN_DATA` 推送. 如果主波束形成器正在运行则不受影响; 如果主波束形成器也已关闭, 则停止采集线程和硬件. 错误: `6` 扫描停止失败.
 
 #### 4.6.4 持久化配置命令
 
@@ -521,7 +521,7 @@ payload 布局: 32 字节数据头, 后接 `sample_count` 个 little-endian 有�
 - 帧头 `sequence` 每个 BF 帧递增; 客户端通过序号缺口检测丢帧.
 - 帧头 `request_id` 为 `0`; `timestamp_ns` 为帧创建时的服务端时间.
 - 推理结果不在 BF 数据头中携带, 由 `INFERENCE_DATA` 单独发送.
-- 波束形成器运行且存在控制客户端会话时推送.
+- 仅在主波束形成器启用且存在控制客户端会话时推送; `stop` 关闭主 BF 路径后不再推送 `BF_DATA` 和 `INFERENCE_DATA`.
 
 ## 6. SCAN_DATA
 
@@ -569,7 +569,7 @@ payload 布局: 32 字节数据头, 后接 `tensor_length` 个 little-endian 有
 - 转换前服务端先按 `max(abs(tensor))` 归一化输出 tensor; 归一化前幅值由模型输出决定.
 - 每个推理帧的 `tensor_length` 等于 `ack` 和 `get_status` 返回的 `inference_tensor_length`.
 - 帧头 `sequence` 每个推理帧递增.
-- 推理可用, 波束形成器运行且存在控制客户端会话时推送. 推送速率限制为不超过 `INFERENCE_MAX_RATE_HZ` (10 Hz).
+- 推理可用, 主波束形成器启用且存在控制客户端会话时推送. 推送速率限制为不超过 `INFERENCE_MAX_RATE_HZ` (10 Hz).
 
 ## 8. 发送与背压
 

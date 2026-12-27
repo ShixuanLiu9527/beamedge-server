@@ -906,12 +906,17 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         std::string info;
         if (!this->beamformer_.CheckConfigValid(config, &info))
             return Error(ControlError::INVALID_PARAMS, info);
-        return this->beamformer_.run(config) ? Ok() : Error(ControlError::NOT_READY, "start failed");
+        return this->beamformer_.SetBeamformerEnabled(true, config) ? Ok() : Error(ControlError::NOT_READY, "start failed");
     }
     if (cmd == "stop")
     {
+        HybridBeamformerConfig config;
+        {
+            std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
+            config = this->bf_config_;
+        }
         std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-        return this->beamformer_.stop() ? Ok() : Error(ControlError::INTERNAL, "stop failed");
+        return this->beamformer_.SetBeamformerEnabled(false, config) ? Ok() : Error(ControlError::INTERNAL, "stop failed");
     }
     if (cmd == "reset")
     {
@@ -1231,15 +1236,20 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             std::lock_guard<std::mutex> lock_scan(this->mut_scan_config_); /* LOCK */
             this->scan_config_ = scan_config;
         }
-        if (!this->beamformer_.ScanSwitch())
-            this->beamformer_.ScanSwitch(true);
+        if (!this->beamformer_.SetScanEnabled(true, config))
+            return Error(ControlError::INTERNAL, "scan start failed");
         return Ok();
     }
     if (cmd == "disable_scan")
     {
+        HybridBeamformerConfig config;
+        {
+            std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
+            config = this->bf_config_;
+        }
         std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-        if (this->beamformer_.ScanSwitch())
-            this->beamformer_.ScanSwitch(false);
+        if (!this->beamformer_.SetScanEnabled(false, config))
+            return Error(ControlError::INTERNAL, "scan stop failed");
         return Ok();
     }
     if (cmd == "get_status")
