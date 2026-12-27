@@ -177,6 +177,9 @@ namespace beamedge
          */
         void thread_listen_and_read_cbuf();
 
+        /** @brief Read the current scan algorithm mode under scan option lock. */
+        bool ScanUsesMvdrDl();
+
         /** @brief Pop the array signal queue, do beam forming, and issue FIR coefficients. */
         void thread_algorithm();
 

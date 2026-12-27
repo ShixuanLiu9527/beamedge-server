@@ -300,14 +300,18 @@ $$
 $$
 
 The three columns of `Y_t(k)` then form `g_t(k)` through the weighted squared
-magnitudes. The algorithm thread captures lightweight per-block spectrum
-snapshots (the scan band bins plus one neighbor on each side) and publishes them
-in batches with a covariance snapshot at the scan output cadence. The scan thread
-processes each block in order with the recurrence above using the shared worker
-pool; CBF projections run only in the scan path, keeping `UpdateCovarianceMatrix()`
-free of scan work. When a new scan weight plan
-is created, the fitting parameters change, or block epochs are discontinuous,
-`p_t(k)` is initialized from the frame's covariance snapshot instead:
+magnitudes. The algorithm thread computes the channel FFT spectra for each block
+and captures lightweight spectrum snapshots (the scan band bins plus one neighbor
+on each side), publishing them in batches with scan metadata at the scan output
+cadence. The scan thread processes each block in order with the recurrence above
+using the shared worker pool; CBF projections run only in the scan path.
+
+Covariance matrices are updated only when the main beamformer or MVDR-DL scan
+needs them; scan-only CBF mode skips covariance matrix updates and keeps the
+computed spectra for scan updates. When a new scan weight plan is created, the
+fitting parameters change, or block epochs are discontinuous, `p_t(k)` is
+initialized from the frame's covariance snapshot when covariance is available,
+or from the latest block spectrum in scan-only CBF mode:
 
 $$
 \mathbf{p}_t(k)

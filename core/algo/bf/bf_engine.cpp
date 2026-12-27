@@ -196,12 +196,23 @@ void beamedge::BeamFormingEngine::SetTargetDirection(double alt, double az, doub
         this->array.GetSteeringVectorMatrix(&this->steering_vectors); /* Get steering vectors */
 }
 
-void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
+void beamedge::BeamFormingEngine::UpdateSignalSpectrum()
 {
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
     RUNTIME_CHECK(!this->is_signal_empty, "bf", "Signal is empty.");
     this->array.GetArraySignalMatrix(&this->snap_signal_matrix_freq_domain, nullptr, true); /* Get array signal */
-    const auto &X = this->snap_signal_matrix_freq_domain;                                   /* Columns: block channel spectra X(k) */
+    ++this->signal_update_epoch;
+}
+
+void beamedge::BeamFormingEngine::UpdateCovarianceMatrixFromSpectrum()
+{
+    RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
+    RUNTIME_CHECK(!this->is_signal_empty, "bf", "Signal is empty.");
+    RUNTIME_CHECK(this->snap_signal_matrix_freq_domain.rows() > 0 &&
+                      this->snap_signal_matrix_freq_domain.cols() ==
+                          static_cast<Eigen::Index>(this->signal_frequency_list.size()),
+                  "bf", "Signal spectrum is not ready.");
+    const auto &X = this->snap_signal_matrix_freq_domain; /* Columns: block channel spectra X(k) */
     int data_points = X.cols();
     if (this->estimate_cov_matrix.empty())
         this->estimate_cov_matrix.resize(data_points);
@@ -311,12 +322,17 @@ void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
         }
         beamedge::WaitForAllFutures(futures);
     }
-    ++this->covariance_update_epoch;
     this->is_cov_matrix_empty = false;
     this->first_snapshot = false;
     /* Cap at M to avoid overflow; M updates are also the point where covariance solves enable. */
     if (this->covariance_update_count < M)
         ++this->covariance_update_count;
+}
+
+void beamedge::BeamFormingEngine::UpdateCovarianceMatrix()
+{
+    this->UpdateSignalSpectrum();
+    this->UpdateCovarianceMatrixFromSpectrum();
 }
 
 void beamedge::BeamFormingEngine::SetCovarianceMatrixFittingParam(double snaps_window_size, double adjacent_freq_average_index)
@@ -499,27 +515,38 @@ double beamedge::BeamFormingEngine::ScanSplOffsetDb() const
 
 bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot *snapshot,
                                                          double freq_lo,
-                                                         double freq_hi)
+                                                         double freq_hi,
+                                                         bool include_covariance)
 {
     RUNTIME_CHECK(snapshot, "bf", "Snapshot pointer cannot be NULL");
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
-    if (this->is_cov_matrix_empty)
+    const int f_total = static_cast<int>(this->signal_frequency_list.size());
+    if (include_covariance && (this->is_cov_matrix_empty ||
+                               static_cast<int>(this->estimate_cov_matrix.size()) != f_total))
         return false;
-    const int f_total = static_cast<int>(this->estimate_cov_matrix.size());
     int f_lo = 0;
     int f_hi = 0;
     if (!this->SelectScanBinRange(f_total, freq_lo, freq_hi, &f_lo, &f_hi))
         return false;
     const int f_count = f_hi - f_lo + 1;
-    /* Copy the in-band covariance matrices and their frequencies.
+    /* Copy the in-band frequency metadata and, when requested, covariance matrices.
      * NOTE: must be called while the caller guarantees that estimate_cov_matrix /
      * signal_frequency_list / fs are stable (e.g. under the caller's lock). */
-    snapshot->covariance.resize(f_count);
     snapshot->frequency_list.resize(f_count);
-    for (int i = 0; i < f_count; i++)
+    if (include_covariance)
     {
-        snapshot->covariance[i] = this->estimate_cov_matrix[f_lo + i];
-        snapshot->frequency_list(i) = this->signal_frequency_list(f_lo + i);
+        snapshot->covariance.resize(f_count);
+        for (int i = 0; i < f_count; i++)
+        {
+            snapshot->covariance[i] = this->estimate_cov_matrix[f_lo + i];
+            snapshot->frequency_list(i) = this->signal_frequency_list(f_lo + i);
+        }
+    }
+    else
+    {
+        snapshot->covariance.clear();
+        for (int i = 0; i < f_count; i++)
+            snapshot->frequency_list(i) = this->signal_frequency_list(f_lo + i);
     }
     snapshot->fs = this->fs;
     /* Parseval for the real Hamming-windowed N-point block, one-sided spectrum:
@@ -527,7 +554,7 @@ bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot 
     snapshot->spl_offset_db = this->ScanSplOffsetDb();
     snapshot->update_count = this->covariance_update_count;
     snapshot->first_bin_index = f_lo;
-    snapshot->epoch = this->covariance_update_epoch;
+    snapshot->epoch = this->signal_update_epoch;
     snapshot->state_generation = this->covariance_state_generation;
     return true;
 }
@@ -538,8 +565,6 @@ bool beamedge::BeamFormingEngine::SnapshotScanSpectrum(ScanSpectrumSnapshot *sna
 {
     RUNTIME_CHECK(snapshot, "bf", "Snapshot pointer cannot be NULL");
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
-    if (this->is_cov_matrix_empty)
-        return false;
     const int f_total = static_cast<int>(this->signal_frequency_list.size());
     if (f_total <= 0 ||
         this->snap_signal_matrix_freq_domain.rows() != static_cast<Eigen::Index>(this->array.size()) ||
@@ -561,7 +586,7 @@ bool beamedge::BeamFormingEngine::SnapshotScanSpectrum(ScanSpectrumSnapshot *sna
     snapshot->alpha_1 = this->exp_weighed_moving_average_index_1;
     snapshot->adjacent = this->adjacent_freq_average_index;
     snapshot->adjacent_1 = this->adjacent_freq_average_index_1;
-    snapshot->epoch = this->covariance_update_epoch;
+    snapshot->epoch = this->signal_update_epoch;
     snapshot->state_generation = this->covariance_state_generation;
     return true;
 }
@@ -572,7 +597,7 @@ bool beamedge::BeamFormingEngine::CbfScanFrameContinues(const ScanFrameSnapshot 
 {
     const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
     const CbfScanAccumulator &acc = this->cbf_scan_accumulator;
-    const int f_count = static_cast<int>(cov_snapshot.covariance.size());
+    const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
     if (!acc.valid ||
         f_count <= 0 ||
         direction_count <= 0 ||
@@ -586,7 +611,6 @@ bool beamedge::BeamFormingEngine::CbfScanFrameContinues(const ScanFrameSnapshot 
         static_cast<int>(this->scan_cbf_weight_cache.size()) != f_count ||
         this->scan_cbf_weight_cache[0].rows() != direction_count ||
         this->scan_cbf_weight_cache[0].cols() != element_count ||
-        static_cast<int>(cov_snapshot.frequency_list.size()) != f_count ||
         frame.spectra.empty())
         return false;
     uint64_t expected_epoch = acc.epoch + 1;
@@ -617,7 +641,7 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
                                                          int direction_count)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
-    const int f_count = static_cast<int>(cov_snapshot.covariance.size());
+    const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
     acc.first_bin = cov_snapshot.first_bin_index;
     acc.frequency_count = f_count;
     acc.direction_count = direction_count;
@@ -626,7 +650,8 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
     acc.epoch = cov_snapshot.epoch;
     acc.valid = false;
     beamedge::ResizeIfNeeded(acc.bin_power, f_count, direction_count);
-    if (f_count <= 0 || direction_count <= 0)
+    if (f_count <= 0 || direction_count <= 0 ||
+        static_cast<int>(cov_snapshot.covariance.size()) != f_count)
         return;
     const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
@@ -653,6 +678,88 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
                     RW.noalias() = cov_snapshot.covariance[p] * W;
                     this->cbf_scan_accumulator.bin_power.row(p) =
                         (W.array().conjugate() * RW.array()).colwise().sum().real().matrix();
+                }
+            }));
+    }
+    beamedge::WaitForAllFutures(futures);
+    acc.valid = true;
+}
+
+void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanFrameSnapshot &frame,
+                                                                     int element_count,
+                                                                     int direction_count)
+{
+    CbfScanAccumulator &acc = this->cbf_scan_accumulator;
+    const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
+    const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
+    acc.first_bin = cov_snapshot.first_bin_index;
+    acc.frequency_count = f_count;
+    acc.direction_count = direction_count;
+    acc.weight_generation = this->scan_weight_generation;
+    acc.state_generation = cov_snapshot.state_generation;
+    acc.epoch = 0;
+    acc.valid = false;
+    beamedge::ResizeIfNeeded(acc.bin_power, f_count, direction_count);
+    if (f_count <= 0 || direction_count <= 0 || frame.spectra.empty())
+        return;
+    const ScanSpectrumSnapshot &spec = frame.spectra.back();
+    if (spec.frequency_count != f_count ||
+        spec.first_bin_index != acc.first_bin ||
+        spec.spectrum.rows() != element_count ||
+        spec.fft_bin_count <= 0)
+        return;
+    const int required_first = std::max(0, acc.first_bin - 1);
+    const int required_last = std::min(spec.fft_bin_count - 1, acc.first_bin + f_count);
+    if (spec.spectrum_first_bin > required_first ||
+        spec.spectrum_first_bin + static_cast<int>(spec.spectrum.cols()) - 1 < required_last)
+        return;
+    acc.epoch = spec.epoch;
+    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
+    const std::size_t chunks = static_cast<std::size_t>(n_chunks);
+    beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
+    beamedge::ResizeIfNeeded(this->scan_x_scratch, chunks);
+    for (int c = 0; c < n_chunks; c++)
+    {
+        beamedge::ResizeIfNeeded(this->scan_projection_scratch[c], direction_count, 3);
+        beamedge::ResizeIfNeeded(this->scan_x_scratch[c], element_count, 3);
+    }
+    std::vector<std::future<void>> futures;
+    futures.reserve(n_chunks);
+    for (int c = 0; c < n_chunks; c++)
+    {
+        const int start = c * chunk_size;
+        const int end = std::min(start + chunk_size, f_count);
+        if (start >= end)
+            break;
+        futures.emplace_back(this->thread_pool->enqueue(
+            [this, c, start, end, &spec, &cov_snapshot, f_count]()
+            {
+                Eigen::MatrixXcf &proj = this->scan_projection_scratch[c];
+                Eigen::MatrixXcf &xb = this->scan_x_scratch[c];
+                for (int p = start; p < end; p++)
+                {
+                    const int global_i = cov_snapshot.first_bin_index + p;
+                    const int local_i = global_i - spec.spectrum_first_bin;
+                    const Eigen::MatrixXcf &WH = this->scan_cbf_weight_cache[p];
+                    auto power_row = this->cbf_scan_accumulator.bin_power.row(p);
+                    if (global_i <= 1 || global_i == spec.fft_bin_count - 1)
+                    {
+                        xb.col(0).noalias() = spec.spectrum.col(local_i).cast<std::complex<float>>();
+                        proj.col(0).noalias() = WH * xb.col(0);
+                        power_row = proj.col(0).array().abs2().cast<double>().matrix().transpose();
+                    }
+                    else
+                    {
+                        xb.middleCols(0, 3) = spec.spectrum.middleCols(local_i - 1, 3).cast<std::complex<float>>();
+                        proj.leftCols(3).noalias() = WH * xb.leftCols(3);
+                        power_row = (spec.adjacent_1 * proj.col(0).array().abs2() +
+                                     spec.adjacent * proj.col(1).array().abs2() +
+                                     spec.adjacent_1 * proj.col(2).array().abs2())
+                                        .cast<double>()
+                                        .matrix()
+                                        .transpose();
+                    }
                 }
             }));
     }
@@ -794,9 +901,12 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
     const int M = this->array.size();
     const int k = alt.size();
     const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
-    const int f_count = static_cast<int>(cov_snapshot.covariance.size());
+    const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
+    const bool covariance_available = static_cast<int>(cov_snapshot.covariance.size()) == f_count;
+    if (use_mvdr_dl && !covariance_available)
+        return false;
     /* M updates make the covariance full rank; fall back to CBF until then. */
-    const bool use_capon = use_mvdr_dl && cov_snapshot.update_count >= M;
+    const bool use_capon = use_mvdr_dl && covariance_available && cov_snapshot.update_count >= M;
     const Eigen::VectorXd weighting_power =
         beamedge::BuildScanWeightingPower(weighting, cov_snapshot.frequency_list);
     /* Reuse per-call accumulators (single scan caller at a time). */
@@ -969,11 +1079,14 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
         else
         {
             /* CBF: maintain per-bin powers from per-block spectra snapshots; keep the
-             * covariance initialization path for plan/parameter/epoch changes. */
+             * covariance initialization path when covariance is available, otherwise
+             * initialize from the latest block spectrum. */
             if (this->CbfScanFrameContinues(frame, M, k))
                 this->UpdateCbfScanPower(frame, M, k);
-            else
+            else if (covariance_available)
                 this->InitializeCbfScanPower(cov_snapshot, M, k);
+            else
+                this->InitializeCbfScanPowerFromSpectrum(frame, M, k);
             if (this->cbf_scan_accumulator.valid &&
                 this->cbf_scan_accumulator.frequency_count == f_count &&
                 this->cbf_scan_accumulator.direction_count == k)
