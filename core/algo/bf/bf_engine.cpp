@@ -76,9 +76,16 @@ void beamedge::BeamFormingEngine::GetZeroFIRCoefficients(std::vector<std::vector
 
 bool beamedge::BeamFormingEngine::SolveFIRCoefficients(double fs, std::vector<std::vector<double>> *coefficients)
 {
-    RUNTIME_CHECK(coefficients != nullptr, "bf", "Coefficient output cannot be NULL");
     Eigen::MatrixXcd response;
     this->GetFIRExpectedFrequencyResponse(&response, true);
+    return this->SolveFIRCoefficientsFromResponse(response, fs, coefficients);
+}
+
+bool beamedge::BeamFormingEngine::SolveFIRCoefficientsFromResponse(const Eigen::MatrixXcd &response,
+                                                                   double fs,
+                                                                   std::vector<std::vector<double>> *coefficients)
+{
+    RUNTIME_CHECK(coefficients != nullptr, "bf", "Coefficient output cannot be NULL");
     if (!this->fir_.SolveCoeffUseExpectedFrequencyResponse(response, fs))
         return false;
     this->fir_.GetFIRBankCoefficient(coefficients);

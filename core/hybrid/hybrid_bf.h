@@ -64,6 +64,7 @@ namespace beamedge
         std::shared_ptr<spdlog::logger> hybrid_logger;
 
         struct FpgaState; /* DMA descriptors/config, defined in hybrid_bf.cpp */
+        struct FirJob;    /* Latest expected frequency response for the FIR worker, defined in hybrid_bf.cpp */
 
         bool config_done;
         std::vector<std::thread> threads;              /* Beam former threads */
@@ -116,6 +117,11 @@ namespace beamedge
         std::mutex mut_alg;                             /* Algorithm mutex lock (bf/fir/hw_fs) */
         std::unique_ptr<BeamFormingEngine> bf;          /* Beam forming engine, [controlled by mut_alg] (can be only used in thread_algorithm) */
         std::shared_ptr<ThreadPool> shared_thread_pool; /* One pool for all bf/scan/fir/array parallel work, oversubscribed to 2 x core count */
+
+        /* FIR solve/upload runs asynchronously from weight calculation (latest job wins). */
+        std::mutex mut_fir;                            /* Protects pending_fir_job */
+        std::condition_variable fir_cv;                /* FIR worker wake condition [controlled by mut_fir] */
+        std::shared_ptr<FirJob> pending_fir_job;       /* Latest unsolved response job [protected by mut_fir] */
         std::atomic<double> hw_fs{0.0};                 /* Hardware sampling frequency, calculate by SCI register */
         double bf_freq__lo;                             /* Bandpass lower boundary (Hz), set at start, read-only afterwards */
         double bf_freq__hi;                             /* Bandpass upper boundary (Hz), set at start, read-only afterwards */
@@ -133,10 +139,9 @@ namespace beamedge
         /* Atomics */
         std::atomic<bool> system_run{false};               /* acquisition + worker threads enable */
         std::atomic<bool> bf_enable{false};                /* main beamforming path enable (independent from scan) */
-        std::atomic<bool> cbuf_irq{false};                 /* Circular buffer interrupt flag */
         std::atomic<bool> bf_irq{false};                   /* DMA Interrupt flag */
         std::atomic<int> bf_cycle_us{0};                   /* = desc_cycle_us / 10 */
-        std::atomic<int> cbuf_cycle_us{0};                 /* = desc_cycle_us / 5 */
+        std::atomic<int> cbuf_cycle_us{0};                 /* Circular-buffer status polling interval, us */
         std::atomic<uint32_t> cbuf_queue_size;             /* MAX size of circular buffer queue */
         std::atomic<bool> scan_enable{false};              /* Scan enable flag */
         std::atomic<bool> scan_options_changed{false};     /* Scan weight-affecting options changed flag */
@@ -171,13 +176,15 @@ namespace beamedge
         /**
          * @brief Read circular buffer and push data to the array signal queue.
          *
-         * @note If interrupt detected, cbuf_irq <-- true.
          * @note Control mutex lock: mut_queue.
          */
         void thread_listen_and_read_cbuf();
 
-        /** @brief Pop the array signal queue, do beam forming, and issue FIR coefficients. */
+        /** @brief Pop the array signal queue, do beam forming, and publish FIR response jobs. */
         void thread_algorithm();
+
+        /** @brief Solve FIR coefficients and issue them to the FPGA independently of weight calculation. */
+        void thread_fir();
 
         /** @brief Get the covariance snapshot and do scan power calculation. */
         void thread_scan();

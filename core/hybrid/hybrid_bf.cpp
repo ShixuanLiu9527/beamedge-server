@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <Eigen/Dense>
 #include "config.h"
 #include "hybrid/hybrid_bf.h"
 #include "algo/bf/bf_engine.h"
@@ -20,6 +21,12 @@ struct beamedge::HybridBeamformer::FpgaState
 {
     std::vector<beamedge::ScatterGatherDescriptor> dma_descriptors; /* SG descriptors for AXI DMA */
     beamedge::SGDescriptorConfig sg_descriptor_config;              /* SG descriptor config */
+};
+
+struct beamedge::HybridBeamformer::FirJob
+{
+    Eigen::MatrixXcd response; /* Expected frequency response, M x (N/2+1), including predelay */
+    double fs = 0.0;           /* Sampling frequency used to synthesize the FIR bank */
 };
 
 #define HYBRID_LOG(level) _LOG(this->hybrid_logger ? this->hybrid_logger : spdlog::default_logger(), level)
@@ -477,10 +484,11 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
     this->bf_cycle_us.store(std::max(1000, desc_cycle_us / 10));
     {
         /* Poll the circular buffer relative to its own refresh period, which is
-         * independent of the DMA block size derived from fs. */
+         * independent of the DMA block size derived from fs. Poll more frequently
+         * than a block refresh to reduce per-block detection latency. */
         const uint32_t cbuf_points = this->controller->dev__circular_buffer.SignalPoints();
         const int cbuf_refresh_us = static_cast<int>(1000000.0 * static_cast<double>(cbuf_points) / config.fs);
-        this->cbuf_cycle_us.store(std::max(1000, cbuf_refresh_us / 4));
+        this->cbuf_cycle_us.store(std::max(250, std::min(500, cbuf_refresh_us / 32)));
     }
     HYBRID_LOG(V_DEBUG) << "DMA interrupt cycle time = " + std::to_string(this->bf_cycle_us.load()) + " us";
     HYBRID_LOG(V_DEBUG) << "Circular buffer interrupt cycle time = " + std::to_string(this->cbuf_cycle_us.load()) + " us";
@@ -657,6 +665,8 @@ bool beamedge::HybridBeamformer::StartEngine(const beamedge::HybridBeamformerCon
     this->threads.emplace_back([this]()
                                { this->thread_algorithm(); });
     this->threads.emplace_back([this]()
+                               { this->thread_fir(); });
+    this->threads.emplace_back([this]()
                                { this->thread_scan(); });
     this->threads.emplace_back([this]()
                                { this->thread_inference(); });
@@ -692,6 +702,10 @@ bool beamedge::HybridBeamformer::stop()
         std::lock_guard<std::mutex> lock(this->mut_inference_wait); /* LOCK */
     }
     this->inference_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
+    }
+    this->fir_cv.notify_all();
     for (auto &f : this->threads)
     {
         if (f.joinable())
@@ -711,7 +725,10 @@ bool beamedge::HybridBeamformer::stop()
         std::lock_guard<std::mutex> lock(this->mut_inference_wait); /* LOCK */
         this->inference_pending = false;
     }
-    this->cbuf_irq.store(false);
+    {
+        std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
+        this->pending_fir_job.reset();
+    }
     this->bf_irq.store(false);
     this->scan_options_changed.store(false);
     this->scan_options_initialized.store(false);
@@ -1068,14 +1085,10 @@ void beamedge::HybridBeamformer::thread_read_bf()
 
 void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
 {
-    uint32_t r_val = 0;
     while (this->system_run.load())
     {
-        std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
-        if (!this->system_run.load())
-            break;
         /* - Check refreshed - */
-        r_val = 0;
+        uint32_t r_val = 0;
         try
         {
             this->controller->dev__circular_buffer.ReadSingleRegisterBIT(beamedge::Circular_Buffer__Registers::CBUF_RS, 1, &r_val);
@@ -1088,7 +1101,10 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_listen_and_read_cbuf] " << e.what();
         }
         if (r_val != 0x01)
-            continue; /* back to the sleep at the loop start */
+        {
+            std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
+            continue;
+        }
         /* - Read circular buffer - */
         try
         {
@@ -1102,8 +1118,7 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
                     if (this->array_signals.size() > this->cbuf_queue_size.load())
                         this->array_signals.pop_front();
                 }
-                this->cbuf_irq.store(true);
-                algorithm_cv.notify_all();
+                this->algorithm_cv.notify_all();
             }
             else
             {
@@ -1114,13 +1129,14 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
         {
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_listen_and_read_cbuf]" << e.what();
         }
+        /* Let the circular-buffer reset settle before polling for the next block. */
+        std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
     }
 }
 
 void beamedge::HybridBeamformer::thread_algorithm()
 {
     beamedge::SignalData signal;
-    std::vector<std::vector<double>> fir_coefficients; /* Coefficient of FIR filter bank, [channel][point] */
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
     /* Scan snapshot throttle: first capture happens immediately, then fixed-period average cadence. */
     beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / SCAN_MAX_RATE_HZ));
@@ -1130,28 +1146,19 @@ void beamedge::HybridBeamformer::thread_algorithm()
 #endif
     while (this->system_run.load())
     {
-        /* Sleep here to wait interrupt */
+        /* Wait for queued data; keep only the newest block if acquisition has run ahead. */
         {
             std::unique_lock<std::mutex> lock(this->mut_queue); /* LOCK */
             this->algorithm_cv.wait(lock, [this]()
-                                    { return this->cbuf_irq.load() || !this->system_run.load(); });
+                                    { return !this->array_signals.empty() || !this->system_run.load(); });
+            if (!this->system_run.load())
+                break;
+            signal = std::move(this->array_signals.back());
+            this->array_signals.clear();
         }
-        if (!this->system_run.load())
-            break;
-        if (!this->cbuf_irq.load())
-            continue;
-        this->cbuf_irq.store(false);
         /* Do algorithm calculation */
         try
         {
-            {
-                std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
-                if (this->array_signals.empty())
-                    continue;
-                /* Read signal data from queue (moves the channel buffers) */
-                signal = std::move(this->array_signals.front());
-                this->array_signals.pop_front();
-            }
 #if BEAMEDGE_DEBUG
             signal.ToCSV(std::string(DEBUG_FILES_ROOT_DIR) + "/" +
                          std::string(DEBUG_FILES_DIR) + "-" + std::to_string(debug_file_group) + "/" +
@@ -1208,8 +1215,15 @@ void beamedge::HybridBeamformer::thread_algorithm()
                 RUNTIME_CHECK(this->bf->CalculateEnable(), "hybrid_bf", " Beam forming algorithm cannot calculate.");
                 /* Step 3: Calculate beamforming */
                 this->bf->CalculateBeamforming();
-                /* Step 4: Generate FIR coefficients from the current weights */
-                this->bf->SolveFIRCoefficients(this->hw_fs.load(), &fir_coefficients);
+                /* Step 4: Snapshot the expected response; FIR solving and upload run asynchronously. */
+                auto job = std::make_shared<FirJob>();
+                this->bf->GetFIRExpectedFrequencyResponse(&job->response, true);
+                job->fs = this->hw_fs.load();
+                {
+                    std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
+                    this->pending_fir_job = std::move(job);
+                }
+                this->fir_cv.notify_one();
             }
         }
         catch (const std::exception &e)
@@ -1217,26 +1231,49 @@ void beamedge::HybridBeamformer::thread_algorithm()
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_algorithm] " << e.what();
             continue;
         }
-        if (!bypass_beamforming && this->bf_enable.load())
-        {
+    }
+}
+
+void beamedge::HybridBeamformer::thread_fir()
+{
+    std::vector<std::vector<double>> fir_coefficients; /* Coefficient of FIR filter bank, [channel][point] */
 #if BEAMEDGE_DEBUG
-            printf("[debug] max FIR coefficient = %.8f\n", this->bf->MaxAbsoluteFIRCoefficient());
+    int debug_file_group = 0;
+#endif
+    while (true)
+    {
+        std::shared_ptr<FirJob> job;
+        {
+            std::unique_lock<std::mutex> lock(this->mut_fir); /* LOCK */
+            this->fir_cv.wait(lock, [this]()
+                              { return !this->system_run.load() || this->pending_fir_job != nullptr; });
+            if (!this->system_run.load())
+                break;
+            job = std::move(this->pending_fir_job);
+        }
+        if (!this->bf_enable.load())
+            continue;
+        try
+        {
+            RUNTIME_CHECK(this->bf->SolveFIRCoefficientsFromResponse(job->response, job->fs, &fir_coefficients),
+                          "hybrid_bf", " FIR coefficient solve failed.");
+            const double max_abs = this->bf->MaxAbsoluteFIRCoefficient();
+            if (!this->system_run.load() || !this->bf_enable.load())
+                continue;
+#if BEAMEDGE_DEBUG
+            printf("[debug] max FIR coefficient = %.8f\n", max_abs);
             debug_file_group++;
             if (debug_file_group >= DEBUG_DATA_GROUP_COUNT)
                 debug_file_group = 0;
 #endif
-            /* Issue coefficients to FIR */
-            try
-            {
-                auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
-                                                                       &fir_coefficients,
-                                                                       this->bf->MaxAbsoluteFIRCoefficient());
-                RUNTIME_CHECK(status, "hybrid_bf", "FPGA operation failed.");
-            }
-            catch (const std::exception &e)
-            {
-                HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_algorithm] " << e.what();
-            }
+            auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
+                                                                   &fir_coefficients,
+                                                                   max_abs);
+            RUNTIME_CHECK(status, "hybrid_bf", "FPGA operation failed.");
+        }
+        catch (const std::exception &e)
+        {
+            HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_fir] " << e.what();
         }
     }
 }

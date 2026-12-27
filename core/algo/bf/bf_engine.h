@@ -254,6 +254,23 @@ namespace beamedge
          */
         bool SolveFIRCoefficients(double fs, std::vector<std::vector<double>> *coefficients);
 
+        /**
+         * @brief Solve FIR coefficients from a precomputed expected frequency response.
+         *
+         * @note Lets the caller snapshot the response under its own lock and run the
+         * @note FFT/IFFT solve on a separate worker thread.
+         *
+         * @param response expected frequency response, size M x (N/2+1).
+         * @param fs sampling frequency.
+         * @param coefficients [output] FIR filter bank.
+         *
+         * @retval true: success.
+         * @retval false: failed.
+         */
+        bool SolveFIRCoefficientsFromResponse(const Eigen::MatrixXcd &response,
+                                              double fs,
+                                              std::vector<std::vector<double>> *coefficients);
+
         /** @brief Maximum absolute FIR coefficient of the last solved bank. */
         double MaxAbsoluteFIRCoefficient() const;
 
