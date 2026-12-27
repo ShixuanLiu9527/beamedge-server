@@ -622,7 +622,9 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
     }
     /* Step 2: Initialize loop cycle */
     constexpr int poll_min_interval_us = 1000000 / POLL_MAX_RATE_HZ;
-    this->bf_cycle_us.store(std::max({1000, poll_min_interval_us, desc_cycle_us / 10}));
+    /* Poll DMA descriptors at 3x the package update rate to avoid dropped frames,
+     * while still respecting POLL_MAX_RATE_HZ. */
+    this->bf_cycle_us.store(std::max({1000, poll_min_interval_us, desc_cycle_us / 3}));
     {
         /* Poll the circular buffer relative to its own refresh period, which is
          * independent of the DMA block size derived from fs, and cap the polling
