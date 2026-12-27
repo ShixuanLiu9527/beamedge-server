@@ -361,7 +361,8 @@ Response `params`:
 
 | Field | Description |
 | :--- | :--- |
-| `fs` | sampling frequency Hz |
+| `fs` | configured sampling frequency Hz |
+| `hardware_fs` | actual sampling frequency derived from the ADC SCI register, Hz; may differ slightly from `fs` (for example 79872.204 for configured `fs=80000`) |
 | `wave_velocity` | wave velocity m/s |
 | `lower_frequency` | lower band edge Hz |
 | `upper_frequency` | upper band edge Hz |

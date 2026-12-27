@@ -1158,13 +1158,16 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         }
         double sensitivity_at_1khz_db = 0.0;
         double op_amp_gain = 1.0;
+        double hardware_fs = 0.0;
         {
             std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
             sensitivity_at_1khz_db = this->beamformer_.SensitivityAt1kHzDb();
             op_amp_gain = this->beamformer_.OpAmpGain();
+            hardware_fs = this->beamformer_.HardwareSamplingFrequency();
         }
         auto result = Ok();
         result.params["fs"] = std::to_string(config.fs);
+        result.params["hardware_fs"] = std::to_string(hardware_fs);
         result.params["wave_velocity"] = std::to_string(config.bf_wave_velocity);
         result.params["lower_frequency"] = std::to_string(config.bf_freq__lo);
         result.params["upper_frequency"] = std::to_string(config.bf_freq__hi);
