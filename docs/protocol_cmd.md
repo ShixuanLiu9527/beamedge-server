@@ -235,7 +235,7 @@ Response `params`:
 
 | Field | Description |
 | :--- | :--- |
-| `running` | `"1"` while the beamformer is running, otherwise `"0"` |
+| `running` | `"1"` while the main beamformer path is enabled, otherwise `"0"` |
 | `beamformer` | current algorithm name: `mvdr`, `cbf`, `dcrcb` or `no_bf` |
 | `no_bf_channel` | selected `no_bf` ADC channel name (`A1`-`A8`, `B1`-`B8`); initially `A1` |
 | `no_bf_channel_index` | selected `no_bf` channel index (`0`-`15`); initially `0` |
@@ -246,7 +246,7 @@ Response `params`:
 | `scan_taper` | CBF scan amplitude taper type: `"none"` or `"chebyshev"` |
 | `scan_taper_sidelobe_level_db` | Chebyshev scan taper target sidelobe attenuation in dB |
 | `scan_weighting` | scan SPL frequency weighting: `"Z"` (unweighted), `"A"` or `"B"` |
-| `scan_enabled` | `"1"` when scan push is enabled, otherwise `"0"` |
+| `scan_enabled` | `"1"` when scan push is enabled, otherwise `"0"`; independent from `running` |
 | `inference_ready` | `"1"` when inference is available, otherwise `"0"` |
 | `inference_tensor_length` | output tensor element count; `"0"` when unavailable |
 | `inference_format` | `"q31"` |
@@ -276,21 +276,21 @@ Validation also checks the configured DMA buffer count/points and queue depth ag
 Request `params`: none (`{}`).
 Response `params`: none.
 
-Validates the current configuration and starts (or restarts) the beamformer. Errors: `3` current configuration is invalid; `4` start failed.
+Validates the current configuration and starts the main beamformer path. If acquisition is already running in scan-only mode, enables the main beamformer without stopping scan. Errors: `3` current configuration is invalid; `4` start failed.
 
 ##### `stop`
 
 Request `params`: none (`{}`).
 Response `params`: none.
 
-Stops signal processing threads and resets hardware. Errors: `6` stop failed.
+Stops the main beamforming path (weight/FIR updates, `BF_DATA` and inference). If scan is disabled, also stops acquisition threads and resets hardware; if scan is enabled, acquisition and scan continue. Errors: `6` stop failed.
 
 ##### `reset`
 
 Request `params`: none (`{}`).
 Response `params`: none.
 
-Stops and restarts the beamformer using the current in-memory configuration. It does not reload JSON configuration files or the inference model. Errors: `4` stop or restart failed.
+Stops and restarts the beamformer using the current in-memory configuration. It does not reload JSON configuration files or the inference model. If scan is enabled, scan resumes after the restart. Errors: `4` stop or restart failed.
 
 ##### `restart_server`
 
@@ -404,14 +404,14 @@ Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window map
 
 Response `params`: none.
 
-Updates scan grid, algorithm and frequency weighting options using the current `wave_velocity` and enables `SCAN_DATA` push. Frequency weighting is applied per in-band FFT bin to both CBF and MVDR-DL scan power; `"Z"` means no frequency weighting. MVDR-DL falls back to uniform CBF per frequency bin when the loaded solve fails. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to at most `SCAN_MAX_RATE_HZ` (60 Hz). Errors: `3` invalid parameters; `6` scan options failed.
+Updates scan grid, algorithm and frequency weighting options using the current `wave_velocity` and enables `SCAN_DATA` push. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to both CBF and MVDR-DL scan power; `"Z"` means no frequency weighting. MVDR-DL falls back to uniform CBF per frequency bin when the loaded solve fails. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to at most `SCAN_MAX_RATE_HZ` (60 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
 
 ##### `disable_scan`
 
 Request `params`: none (`{}`).
 Response `params`: none.
 
-Disables `SCAN_DATA` push. Errors: none normally.
+Disables `SCAN_DATA` push. If the main beamformer is running it continues unaffected; if the main beamformer is also stopped, acquisition threads and hardware are stopped. Errors: `6` scan stop failed.
 
 #### 4.6.4 Persistent Configuration Commands
 
@@ -521,7 +521,7 @@ Payload layout: 32-byte data header followed by `sample_count` little-endian sig
 - Frame header `sequence` increments for each BF frame; clients detect dropped frames from gaps.
 - Frame header `request_id` is `0`; `timestamp_ns` is the server timestamp when the frame was created.
 - Inference results are not carried in the BF data header; they are sent separately as `INFERENCE_DATA`.
-- Frames are pushed while the beamformer is running and a control client session is attached.
+- Frames are pushed while the main beamformer is enabled and a control client session is attached; `BF_DATA` and `INFERENCE_DATA` stop when `stop` disables the main BF path.
 
 ## 6. SCAN_DATA
 
@@ -569,7 +569,7 @@ Payload layout: 32-byte data header followed by `tensor_length` little-endian si
 - Before conversion the server normalizes the output tensor by `max(abs(tensor))`; the magnitude before normalization is determined by the model output.
 - `tensor_length` in every inference frame equals the `inference_tensor_length` reported by `ack` and `get_status`.
 - Frame header `sequence` increments for each inference frame.
-- Frames are pushed when inference is available, the beamformer is running and a control client session is attached. The push rate is limited to at most `INFERENCE_MAX_RATE_HZ` (10 Hz).
+- Frames are pushed when inference is available, the main beamformer is enabled, and a control client session is attached. The push rate is limited to at most `INFERENCE_MAX_RATE_HZ` (10 Hz).
 
 ## 8. Sending and Backpressure
 

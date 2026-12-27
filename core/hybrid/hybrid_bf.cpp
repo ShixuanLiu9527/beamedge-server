@@ -28,6 +28,7 @@ beamedge::HybridBeamformer::HybridBeamformer()
 {
     this->config_done = false;
     this->system_run.store(false);
+    this->bf_enable.store(false);
     this->hw_fs.store(0.0);
     this->fpga_state_ = std::make_unique<FpgaState>();
     this->controller = std::make_unique<beamedge::FPGAController>();
@@ -186,6 +187,53 @@ void beamedge::HybridBeamformer::ScanSwitch(bool enable)
 bool beamedge::HybridBeamformer::ScanSwitch() const
 {
     return this->scan_enable.load();
+}
+
+bool beamedge::HybridBeamformer::SetScanEnabled(bool enable, const beamedge::HybridBeamformerConfig &config)
+{
+    if (enable)
+    {
+        this->scan_enable.store(true);
+        if (!this->system_run.load())
+        {
+            if (!this->StartEngine(config, false))
+            {
+                this->scan_enable.store(false);
+                return false;
+            }
+        }
+        else
+        {
+            this->scan_cv.notify_all();
+        }
+        return true;
+    }
+    this->scan_enable.store(false);
+    {
+        std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
+        this->scan_snapshot.reset();
+    }
+    this->scan_cv.notify_all();
+    if (!this->bf_enable.load() && this->system_run.load())
+        return this->stop();
+    return true;
+}
+
+bool beamedge::HybridBeamformer::SetBeamformerEnabled(bool enable, const beamedge::HybridBeamformerConfig &config)
+{
+    if (enable)
+    {
+        if (this->system_run.load())
+        {
+            this->bf_enable.store(true);
+            return true;
+        }
+        return this->StartEngine(config, true);
+    }
+    this->bf_enable.store(false);
+    if (!this->scan_enable.load() && this->system_run.load())
+        return this->stop();
+    return true;
 }
 
 bool beamedge::HybridBeamformer::InitHybridBeamformer(const std::string &fpga_config_json,
@@ -594,16 +642,21 @@ bool beamedge::HybridBeamformer::ReDirect(double alt, double az, double wave_vel
 
 bool beamedge::HybridBeamformer::isRun() const
 {
+    return this->bf_enable.load();
+}
+
+bool beamedge::HybridBeamformer::isAcquisitionRunning() const
+{
     return this->system_run.load();
 }
 
-bool beamedge::HybridBeamformer::run(const beamedge::HybridBeamformerConfig &config)
+bool beamedge::HybridBeamformer::StartEngine(const beamedge::HybridBeamformerConfig &config, bool enable_bf)
 {
-    this->stop();
     if (!this->StartBeamformerWithConfiguration(config))
         return false;
-    /* Start threads */
+    this->bf_enable.store(enable_bf);
     this->system_run.store(true);
+    /* Start threads */
     this->threads.emplace_back([this]()
                                { this->thread_read_bf(); });
     this->threads.emplace_back([this]()
@@ -619,9 +672,16 @@ bool beamedge::HybridBeamformer::run(const beamedge::HybridBeamformerConfig &con
     return true;
 }
 
+bool beamedge::HybridBeamformer::run(const beamedge::HybridBeamformerConfig &config)
+{
+    this->stop();
+    return this->StartEngine(config, true);
+}
+
 bool beamedge::HybridBeamformer::stop()
 {
     this->system_run.store(false);
+    this->bf_enable.store(false);
     /* Lock each wait mutex once to close the predicate/sleep race before notify. */
     {
         std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
@@ -814,6 +874,8 @@ void beamedge::HybridBeamformer::thread_inference()
                 break;
             this->inference_pending = false;
         }
+        if (!this->bf_enable.load())
+            continue;
         try
         {
             {
@@ -894,7 +956,9 @@ void beamedge::HybridBeamformer::thread_read_bf()
     double _hw_fs = this->hw_fs.load();
     auto process_desc = [&](const beamedge::ScatterGatherDescriptor &desc)
     {
-        /* - Skip the whole frame when no consumer is attached. - */
+        /* - Skip the whole frame when main BF is disabled or no consumer is attached. - */
+        if (!this->bf_enable.load())
+            return;
         if (this->consumer_gate_ && !this->consumer_gate_())
             return;
         try
@@ -1139,7 +1203,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
                 pending_scan_spectra.clear();
                 scan_snapshot_limiter.Reset(); /* Scan off: next enable captures immediately. */
             }
-            if (!bypass_beamforming)
+            if (!bypass_beamforming && this->bf_enable.load())
             {
                 /* - Check calculate enabled */
                 RUNTIME_CHECK(this->bf->CalculateEnable(), "hybrid_bf", " Beam forming algorithm cannot calculate.");
@@ -1154,7 +1218,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_algorithm] " << e.what();
             continue;
         }
-        if (!bypass_beamforming)
+        if (!bypass_beamforming && this->bf_enable.load())
         {
 #if BEAMEDGE_DEBUG
             printf("[debug] max FIR coefficient = %.8f\n", this->bf->MaxAbsoluteFIRCoefficient());

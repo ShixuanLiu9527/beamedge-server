@@ -74,6 +74,9 @@ namespace beamedge
         /** @brief Start beam former (hardware & algorithm). */
         bool StartBeamformerWithConfiguration(const HybridBeamformerConfig &config);
 
+        /** @brief Start acquisition/hardware and worker threads with main BF enabled or disabled. */
+        bool StartEngine(const HybridBeamformerConfig &config, bool enable_bf);
+
         /**
          * @brief Reset FPGA.
          *
@@ -129,7 +132,8 @@ namespace beamedge
         std::condition_variable bf_cv;                      /* DMA Interrupt condition var, [controlled by mut_dma] */
 
         /* Atomics */
-        std::atomic<bool> system_run{false};               /* system run enable */
+        std::atomic<bool> system_run{false};               /* acquisition + worker threads enable */
+        std::atomic<bool> bf_enable{false};                /* main beamforming path enable (independent from scan) */
         std::atomic<bool> cbuf_irq{false};                 /* Circular buffer interrupt flag */
         std::atomic<bool> bf_irq{false};                   /* DMA Interrupt flag */
         std::atomic<int> bf_cycle_us{0};                   /* = desc_cycle_us / 10 */
@@ -272,6 +276,9 @@ namespace beamedge
          */
         bool isRun() const;
 
+        /** @brief True while acquisition hardware and worker threads are active. */
+        bool isAcquisitionRunning() const;
+
         /**
          * @brief Start beam former with configuration.
          *
@@ -293,6 +300,15 @@ namespace beamedge
          * @note Tread safety.
          */
         bool stop();
+
+        /**
+         * @brief Enable or disable the main beamforming path independently from scan.
+         *
+         * @note Enabling starts the acquisition pipeline if it is not running.
+         * @note Disabling stops main BF weight/FIR updates, BF_DATA and inference; scan
+         * @note remains active if enabled, otherwise the pipeline is stopped.
+         */
+        bool SetBeamformerEnabled(bool enable, const HybridBeamformerConfig &config);
 
         /* ------ Part 2: Control (for algorithms) ------ */
 
@@ -332,6 +348,14 @@ namespace beamedge
          * @retval false: scan disabled.
          */
         bool ScanSwitch() const;
+
+        /**
+         * @brief Enable or disable scan independently from main BF.
+         *
+         * @note Enabling starts the acquisition pipeline in scan-only mode if it is not running.
+         * @note Disabling stops the pipeline only when main BF is also disabled.
+         */
+        bool SetScanEnabled(bool enable, const HybridBeamformerConfig &config);
 
         /**
          * @brief Set scan options.
