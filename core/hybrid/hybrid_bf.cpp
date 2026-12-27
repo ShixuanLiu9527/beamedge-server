@@ -117,6 +117,42 @@ void beamedge::HybridBeamformer::SetConsumerGate(std::function<bool()> gate)
     this->consumer_gate_ = std::move(gate);
 }
 
+bool beamedge::HybridBeamformer::HasActiveConsumer() const
+{
+    return !this->consumer_gate_ || this->consumer_gate_();
+}
+
+void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
+{
+    if (connected)
+    {
+        this->bf_read_reset.store(true);
+    }
+    else
+    {
+        this->bf_irq.store(false);
+        this->bf_read_reset.store(true);
+        {
+            std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
+            this->pending_fir_job.reset();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+        if (!connected)
+            this->array_signals.clear();
+    }
+    this->algorithm_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
+    }
+    this->power_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(this->mut_scan_wait); /* LOCK */
+    }
+    this->scan_cv.notify_all();
+}
+
 double beamedge::HybridBeamformer::HardwareSamplingFrequency()
 {
     return this->hw_fs.load();
@@ -232,11 +268,19 @@ bool beamedge::HybridBeamformer::SetBeamformerEnabled(bool enable, const beamedg
         if (this->system_run.load())
         {
             this->bf_enable.store(true);
+            {
+                std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
+            }
+            this->power_cv.notify_all();
             return true;
         }
         return this->StartEngine(config, true);
     }
     this->bf_enable.store(false);
+    {
+        std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
+    }
+    this->power_cv.notify_all();
     if (!this->scan_enable.load() && this->system_run.load())
         return this->stop();
     return true;
@@ -706,6 +750,10 @@ bool beamedge::HybridBeamformer::stop()
         std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
     }
     this->fir_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
+    }
+    this->power_cv.notify_all();
     for (auto &f : this->threads)
     {
         if (f.joinable())
@@ -730,6 +778,7 @@ bool beamedge::HybridBeamformer::stop()
         this->pending_fir_job.reset();
     }
     this->bf_irq.store(false);
+    this->bf_read_reset.store(false);
     this->scan_options_changed.store(false);
     this->scan_options_initialized.store(false);
     this->dma_current_desc.store(0xFFFFFFFF);
@@ -771,7 +820,7 @@ void beamedge::HybridBeamformer::thread_scan()
                 [this, last_generation, last_options_generation, options_loaded]()
                 {
                     return !this->system_run.load() ||
-                           (this->scan_enable.load() && (!this->consumer_gate_ || this->consumer_gate_()) &&
+                           (this->scan_enable.load() && this->HasActiveConsumer() &&
                             (!options_loaded || this->scan_options_generation.load() != last_options_generation ||
                              !this->scan_options_initialized.load() || this->scan_generation.load() != last_generation));
                 });
@@ -915,9 +964,26 @@ void beamedge::HybridBeamformer::thread_listen_bf()
     bool is_first_change = true;
     while (this->system_run.load())
     {
+        if (!this->bf_enable.load() || !this->HasActiveConsumer())
+        {
+            this->bf_irq.store(false);
+            this->bf_read_reset.store(true);
+            {
+                std::unique_lock<std::mutex> lock(this->mut_power); /* LOCK */
+                this->power_cv.wait(lock, [this]()
+                                    { return !this->system_run.load() ||
+                                             (this->bf_enable.load() && this->HasActiveConsumer()); });
+            }
+            if (!this->system_run.load())
+                break;
+            is_first_change = true;
+            continue;
+        }
         std::this_thread::sleep_for(std::chrono::microseconds(this->bf_cycle_us.load()));
         if (!this->system_run.load())
             break;
+        if (!this->bf_enable.load() || !this->HasActiveConsumer())
+            continue;
         try
         {
             beamedge::FPGA_API__DMA__ReadCurrentDescriptor(this->controller.get(), &r_val);
@@ -967,7 +1033,7 @@ void beamedge::HybridBeamformer::thread_read_bf()
         /* - Skip the whole frame when main BF is disabled or no consumer is attached. - */
         if (!this->bf_enable.load())
             return;
-        if (this->consumer_gate_ && !this->consumer_gate_())
+        if (!this->HasActiveConsumer())
             return;
         try
         {
@@ -1051,6 +1117,8 @@ void beamedge::HybridBeamformer::thread_read_bf()
         if (!this->bf_irq.load())
             continue;
         this->bf_irq.store(false);
+        if (this->bf_read_reset.exchange(false))
+            last_read_idx = -1;
         /* Read DDR buffer */
         const int desc_count = static_cast<int>(ref_descs.size());
         if (desc_count <= 0)
@@ -1087,6 +1155,15 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
 {
     while (this->system_run.load())
     {
+        if (!this->HasActiveConsumer())
+        {
+            std::unique_lock<std::mutex> lock(this->mut_power); /* LOCK */
+            this->power_cv.wait(lock, [this]()
+                                { return !this->system_run.load() || this->HasActiveConsumer(); });
+            if (!this->system_run.load())
+                break;
+            continue;
+        }
         /* - Check refreshed - */
         uint32_t r_val = 0;
         try
@@ -1111,14 +1188,17 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
             beamedge::SignalData multi_channel_signal; /* signal data (from circular buffer) */
             if (beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &multi_channel_signal))
             {
+                if (this->HasActiveConsumer())
                 {
-                    std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
-                    this->array_signals.push_back(std::move(multi_channel_signal));
-                    /* - Pop the oldest data to avoid overflow - */
-                    if (this->array_signals.size() > this->cbuf_queue_size.load())
-                        this->array_signals.pop_front();
+                    {
+                        std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+                        this->array_signals.push_back(std::move(multi_channel_signal));
+                        /* - Pop the oldest data to avoid overflow - */
+                        if (this->array_signals.size() > this->cbuf_queue_size.load())
+                            this->array_signals.pop_front();
+                    }
+                    this->algorithm_cv.notify_all();
                 }
-                this->algorithm_cv.notify_all();
             }
             else
             {
@@ -1150,9 +1230,15 @@ void beamedge::HybridBeamformer::thread_algorithm()
         {
             std::unique_lock<std::mutex> lock(this->mut_queue); /* LOCK */
             this->algorithm_cv.wait(lock, [this]()
-                                    { return !this->array_signals.empty() || !this->system_run.load(); });
+                                    { return !this->system_run.load() ||
+                                             (!this->array_signals.empty() && this->HasActiveConsumer()); });
             if (!this->system_run.load())
                 break;
+            if (!this->HasActiveConsumer())
+            {
+                this->array_signals.clear();
+                continue;
+            }
             signal = std::move(this->array_signals.back());
             this->array_signals.clear();
         }
@@ -1167,8 +1253,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
             std::lock_guard<std::mutex> lock(this->mut_alg); /* LOCK */
             /* Step 1: Push data to Beam forming algorithm (channel buffers are moved in) */
             this->bf->InputSignal(std::move(signal));
-            const bool scan_active = this->scan_enable.load() &&
-                                     (!this->consumer_gate_ || this->consumer_gate_());
+            const bool scan_active = this->scan_enable.load() && this->HasActiveConsumer();
             const bool bf_active = this->bf_enable.load();
             /* Scan CBF and no_bf pass-through can use spectra without covariance; adaptive BF needs covariance. */
             const bool need_covariance = bf_active && !bypass_beamforming;
@@ -1251,14 +1336,14 @@ void beamedge::HybridBeamformer::thread_fir()
                 break;
             job = std::move(this->pending_fir_job);
         }
-        if (!this->bf_enable.load())
+        if (!this->bf_enable.load() || !this->HasActiveConsumer())
             continue;
         try
         {
             RUNTIME_CHECK(this->bf->SolveFIRCoefficientsFromResponse(job->response, job->fs, &fir_coefficients),
                           "hybrid_bf", " FIR coefficient solve failed.");
             const double max_abs = this->bf->MaxAbsoluteFIRCoefficient();
-            if (!this->system_run.load() || !this->bf_enable.load())
+            if (!this->system_run.load() || !this->bf_enable.load() || !this->HasActiveConsumer())
                 continue;
 #if BEAMEDGE_DEBUG
             printf("[debug] max FIR coefficient = %.8f\n", max_abs);

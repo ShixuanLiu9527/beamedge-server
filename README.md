@@ -51,6 +51,10 @@ Processing pipeline:
 5. **Scan** - when enabled, CBF power maps are computed from spectrum snapshots and streamed at a limited rate.
 6. **Networking** - control requests and binary data frames are multiplexed over a single TCP session.
 
+When no control client is connected, acquisition and DSP workers suspend
+automatically and resume when a client connects, avoiding unnecessary CPU
+work while the server is idle.
+
 ## Requirements
 
 - **Target**: Linux on RK3568 (ARM64), kernel sources and build environment for the XDMA driver.
