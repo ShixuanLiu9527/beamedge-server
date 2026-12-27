@@ -157,10 +157,12 @@ void beamedge::BF_DCRCB::Prepare(int freq_num, int element_num)
     this->ps_hat.resize(freq_num);
     this->invR_ps_hat.resize(freq_num);
     this->w.resize(freq_num);
-    /* Solver cache: one solver per worker chunk. */
+    /* Solver cache: one solver and normalized covariance scratch per worker chunk. */
     const size_t worker_count = DefaultThreadPoolSize();
     if (this->eig_solver_cache.size() != worker_count)
         this->eig_solver_cache.resize(worker_count);
+    if (this->covariance_scratch.size() != worker_count)
+        this->covariance_scratch.resize(worker_count);
 }
 
 void beamedge::BF_DCRCB::CalculateOneFrequency(int freq_idx,
@@ -176,6 +178,7 @@ void beamedge::BF_DCRCB::CalculateOneFrequency(int freq_idx,
     RUNTIME_CHECK(chunk_id >= 0 && chunk_id < static_cast<int>(this->eig_solver_cache.size()),
                   "bf", " Invalid chunk id.");
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &solver = this->eig_solver_cache[chunk_id];
+    Eigen::MatrixXcd &scaled_covariance = this->covariance_scratch[chunk_id];
     try
     {
         /* Read */
@@ -187,9 +190,10 @@ void beamedge::BF_DCRCB::CalculateOneFrequency(int freq_idx,
         double rho = (double)M / (denominator * denominator); /* M / (M - e0 / 2)^2 */
         double sqrt_M_rho = std::sqrt((double)M * rho);       /* sqrt(M * rho) */
 
-        /* STEP 1: Eigenvalue decomposition for covariance matrix R. */
+        /* STEP 1: Eigenvalue decomposition for normalized covariance matrix R. */
         /* Reuse the per-chunk solver to avoid per-bin allocations (one solver per worker chunk, never shared by two tasks). */
-        solver.compute(R);
+        beamedge::NormalizeCovariance(R, &scaled_covariance);
+        solver.compute(scaled_covariance);
         RUNTIME_CHECK(solver.info() == Eigen::Success, "bf", "Failed to solving eigenvalues");
         gamma[freq_idx] = solver.eigenvalues();
         U[freq_idx] = solver.eigenvectors();
@@ -252,7 +256,7 @@ void beamedge::BF_DCRCB::CalculateOneFrequency(int freq_idx,
     catch (const std::exception &)
     {
         /* DCRCB failed: fall back to MVDR with diagonal loading. */
-        (*result_weight_vectors).col(freq_idx) = beamedge::MVDRWithDiagonalLoading(solver, ps, R);
+        (*result_weight_vectors).col(freq_idx) = beamedge::MVDRWithDiagonalLoading(solver, ps, R, &scaled_covariance);
     }
 }
 
@@ -305,10 +309,12 @@ void beamedge::BF_MVDR::Prepare(int freq_num, int element_num)
 {
     (void)freq_num;
     (void)element_num;
-    /* Solver cache: one solver per worker chunk. */
+    /* Solver cache: one solver and normalized covariance scratch per worker chunk. */
     const size_t worker_count = DefaultThreadPoolSize();
     if (this->eig_solver_cache.size() != worker_count)
         this->eig_solver_cache.resize(worker_count);
+    if (this->covariance_scratch.size() != worker_count)
+        this->covariance_scratch.resize(worker_count);
 }
 
 void beamedge::BF_MVDR::CalculateOneFrequency(int freq_idx,
@@ -324,7 +330,9 @@ void beamedge::BF_MVDR::CalculateOneFrequency(int freq_idx,
     RUNTIME_CHECK(chunk_id >= 0 && chunk_id < static_cast<int>(this->eig_solver_cache.size()),
                   "bf", " Invalid chunk id.");
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &solver = this->eig_solver_cache[chunk_id];
+    Eigen::MatrixXcd &scaled_covariance = this->covariance_scratch[chunk_id];
     (*result_weight_vectors).col(freq_idx) = beamedge::MVDRWithDiagonalLoading(solver,
                                                                             steering_vectors.col(freq_idx),
-                                                                            covariance_matrices[freq_idx]);
+                                                                            covariance_matrices[freq_idx],
+                                                                            &scaled_covariance);
 }

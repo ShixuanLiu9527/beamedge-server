@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 #include "logger/check.h"
 #include "misc/aligned_vec.h"
+#include "misc/resize.h"
 
 namespace beamedge
 {
@@ -19,17 +20,40 @@ namespace beamedge
     }
 
     /**
+     * @brief Normalize a covariance matrix by its largest diagonal entry.
+     *
+     * @note Adaptive beamformers are invariant to a positive scalar scaling of the
+     * @note covariance matrix, but DCRCB's scalar loading tolerance and the eigen
+     * @note decomposition are numerically better conditioned on O(1) matrices.
+     */
+    inline void NormalizeCovariance(const Eigen::MatrixXcd &covariance, Eigen::MatrixXcd *normalized)
+    {
+        RUNTIME_CHECK(normalized != nullptr, "bf", " Normalized covariance output cannot be NULL.");
+        RUNTIME_CHECK(covariance.rows() > 0 && covariance.rows() == covariance.cols(),
+                      "bf", " Covariance matrix must be non-empty and square.");
+        const double scale = covariance.diagonal().real().maxCoeff();
+        RUNTIME_CHECK(std::isfinite(scale) && scale > 0.0, "bf", " Invalid covariance matrix scale.");
+        beamedge::ResizeIfNeeded(*normalized, covariance.rows(), covariance.cols());
+        normalized->noalias() = covariance / scale;
+    }
+
+    /**
      * @brief MVDR weight with diagonal loading (condition-number cap 1e3).
      *
      * @param solver preallocated eigensolver, reused across calls.
      * @param steering steering vector.
-     * @param covariance covariance matrix.
+     * @param covariance covariance matrix (normalized internally).
+     * @param normalized_covariance optional per-worker scratch for the normalized matrix.
      */
     inline Eigen::VectorXcd MVDRWithDiagonalLoading(Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &solver,
                                                     const Eigen::VectorXcd &steering,
-                                                    const Eigen::MatrixXcd &covariance)
+                                                    const Eigen::MatrixXcd &covariance,
+                                                    Eigen::MatrixXcd *normalized_covariance = nullptr)
     {
-        solver.compute(covariance);
+        Eigen::MatrixXcd local_normalized;
+        Eigen::MatrixXcd *normalized = normalized_covariance != nullptr ? normalized_covariance : &local_normalized;
+        NormalizeCovariance(covariance, normalized);
+        solver.compute(*normalized);
         RUNTIME_CHECK(solver.info() == Eigen::Success, "bf", " MVDR: eigen decomposition failed.");
         const Eigen::VectorXd &eigenvalues = solver.eigenvalues();
         const double lambda_max = eigenvalues.maxCoeff();
@@ -125,6 +149,7 @@ namespace beamedge
         aligned_vector<Eigen::VectorXcd> invR_ps_hat;                                  /* R.-1 * ps.hat */
         aligned_vector<Eigen::VectorXcd> w;                                            /* result weight = (R.-1 * ps_hat) / (ps_hat.H * R.-1 * ps_hat) */
         std::vector<Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd>> eig_solver_cache; /* One preallocated solver per worker chunk */
+        std::vector<Eigen::MatrixXcd> covariance_scratch;                              /* One normalized covariance matrix per worker chunk */
 
     public:
         BF_DCRCB();
@@ -167,6 +192,7 @@ namespace beamedge
     {
     private:
         std::vector<Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd>> eig_solver_cache; /* One preallocated solver per worker chunk */
+        std::vector<Eigen::MatrixXcd> covariance_scratch;                              /* One normalized covariance matrix per worker chunk */
 
     public:
         BF_MVDR();
