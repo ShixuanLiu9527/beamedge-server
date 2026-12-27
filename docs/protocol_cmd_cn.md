@@ -158,7 +158,7 @@
 | `validate_config` | 部分算法参数 | 校验候选算法参数但不应用 |
 | `change_algorithm_parameters` | 部分算法参数 | 校验并应用新参数后重启 |
 | `read_algorithm_parameters` | `{}` | 读取当前算法参数 |
-| `enable_scan` | `{"points":"70","alt_min":"15.0","algorithm":"mvdr_dl"}` | 配置并开启扫描帧推送 |
+| `enable_scan` | `{"points":"70","alt_min":"15.0"}` | 配置并开启 CBF 扫描帧推送 |
 | `disable_scan` | `{}` | 关闭扫描帧推送 |
 | `get_status` | `{}` | 运行/扫描/推理/升级状态 |
 | `get_array_config` | `{}` | 返回已保存的 `array_config.json` (`params.array_config`) |
@@ -242,7 +242,7 @@
 | `fs` | 当前配置的采样率 |
 | `scan_points` | 当前配置的扫描网格 `points` |
 | `scan_alt_min` | 当前配置的扫描最低仰角 (度) |
-| `scan_algorithm` | `"mvdr_dl"` 或 `"cbf"` |
+| `scan_algorithm` | 始终为 `"cbf"` |
 | `scan_taper` | CBF 扫描幅度加权类型: `"none"` 或 `"chebyshev"` |
 | `scan_taper_sidelobe_level_db` | Chebyshev 扫描加权目标旁瓣衰减 (dB) |
 | `scan_weighting` | 扫描 SPL 频率计权: `"Z"` (不记权), `"A"` 或 `"B"` |
@@ -391,7 +391,7 @@
 | `taper` | 当前加权类型 |
 | `sidelobe_level_db` | 当前 Chebyshev 旁瓣衰减 (dB) |
 
-设置 CBF 扫描幅度加权. `chebyshev` 使用 Dolph-Chebyshev 窗, 按阵元到阵列中心的归一化距离映射并归一化使权重和为 1. 不会重启波束形成器; 扫描运行中时, 该加权在下一帧扫描更新生效. MVDR-DL 扫描模式保持自适应, 不使用固定幅度加权. 默认: `chebyshev`, `30` dB. 错误: `3` 加权类型或旁瓣衰减非法; `6` 扫描选项设置失败.
+设置 CBF 扫描幅度加权. `chebyshev` 使用 Dolph-Chebyshev 窗, 按阵元到阵列中心的归一化距离映射并归一化使权重和为 1. 不会重启波束形成器; 扫描运行中时, 该加权在下一帧扫描更新生效. 默认: `chebyshev`, `30` dB. 错误: `3` 加权类型或旁瓣衰减非法; `6` 扫描选项设置失败.
 
 ##### `enable_scan`
 
@@ -399,12 +399,12 @@
 | :--- | :--- | :--- | :--- |
 | `points` | string | 是 | 扫描网格半计数, 整数, `[1, 10000]` |
 | `alt_min` | string | 是 | 最低仰角 (度), 范围 `[1.0, 90.0]` |
-| `algorithm` | string | 否 | `"mvdr_dl"` (默认) 或 `"cbf"` |
+| `algorithm` | 忽略 | 否 | 忽略; 扫描始终使用 CBF |
 | `weighting` | string | 否 | 扫描 SPL 频率计权: `"Z"` (不记权, 默认), `"A"` 或 `"B"`; 省略时保持当前值 |
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格, 算法和频率计权选项, 并开启 `SCAN_DATA` 推送. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 和 MVDR-DL 两种扫描功率; `"Z"` 表示不记权. MVDR-DL 在求解失败时逐频点回退均匀 CBF. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
+使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
 
 ##### `disable_scan`
 
@@ -551,7 +551,7 @@ spl_dB = min_power_mdb / 1000
 - 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算, 并使用 `enable_scan` 选择的频率计权 (`Z` 不记权, `A` 或 `B`); 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
 - 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
-- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
+- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
 
 ## 7. INFERENCE_DATA
 

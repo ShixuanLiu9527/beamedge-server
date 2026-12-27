@@ -1190,19 +1190,6 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             points <= 0 || points > MAX_SCANNING_POINTS_IN_HALF ||
             alt_min < MIN_SCANNING_ALTITUDE_DEG || alt_min > 90.0)
             return Error(ControlError::INVALID_PARAMS, "invalid scan parameters (alt_min must be in [1, 90] deg)");
-        bool use_mvdr_dl = true;
-        if (params.contains("algorithm"))
-        {
-            if (!params["algorithm"].is_string())
-                return Error(ControlError::INVALID_PARAMS, "invalid scan algorithm");
-            const std::string algorithm = params["algorithm"].get<std::string>();
-            if (algorithm == "mvdr_dl")
-                use_mvdr_dl = true;
-            else if (algorithm == "cbf")
-                use_mvdr_dl = false;
-            else
-                return Error(ControlError::INVALID_PARAMS, "invalid scan algorithm");
-        }
         bool has_weighting = params.contains("weighting");
         beamedge::ScanWeighting weighting = beamedge::DEFAULT_SCAN_WEIGHTING;
         if (has_weighting)
@@ -1217,7 +1204,6 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             scan_config = this->scan_config_;
             scan_config.points_in_hemisphere = points;
             scan_config.alt_min = alt_min;
-            scan_config.use_mvdr_dl = use_mvdr_dl;
             if (has_weighting)
                 scan_config.weighting = weighting;
         }
@@ -1272,7 +1258,7 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             std::lock_guard<std::mutex> lock(this->mut_scan_config_); /* LOCK */
             result.params["scan_points"] = std::to_string(this->scan_config_.points_in_hemisphere);
             result.params["scan_alt_min"] = std::to_string(this->scan_config_.alt_min);
-            result.params["scan_algorithm"] = this->scan_config_.use_mvdr_dl ? "mvdr_dl" : "cbf";
+            result.params["scan_algorithm"] = "cbf";
             result.params["scan_taper"] = beamedge::ScanTaperTypeName(this->scan_config_.taper_type);
             result.params["scan_taper_sidelobe_level_db"] = std::to_string(this->scan_config_.taper_sidelobe_db);
             result.params["scan_weighting"] = beamedge::ScanWeightingName(this->scan_config_.weighting);

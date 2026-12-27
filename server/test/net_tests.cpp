@@ -260,7 +260,7 @@ namespace
         CHECK(header.request_id == 4);
         CHECK(!nlohmann::json::parse(std::string(payload.begin(), payload.end()))["ok"].get<bool>());
 
-        send_request(5, R"({"cmd":"enable_scan","params":{"points":"100","alt_min":"1.0"}})");
+        send_request(5, R"({"cmd":"enable_scan","params":{"points":"100","alt_min":"1.0","algorithm":"mvdr_dl"}})");
         CHECK(read_one(&header, &payload));
         CHECK(header.request_id == 5);
         CHECK(nlohmann::json::parse(std::string(payload.begin(), payload.end()))["ok"].get<bool>());
@@ -304,6 +304,7 @@ namespace
             CHECK(response["params"]["beamformer"].get<std::string>() == "no_bf");
             CHECK(response["params"]["no_bf_channel"].get<std::string>() == "B3");
             CHECK(response["params"]["no_bf_channel_index"].get<std::string>() == "10");
+            CHECK(response["params"]["scan_algorithm"].get<std::string>() == "cbf");
         }
 
         send_request(64, R"({"cmd":"change_beamformer","params":{"beamformer":"mvdr","channel":"A2"}})");

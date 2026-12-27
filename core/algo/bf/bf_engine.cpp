@@ -19,6 +19,15 @@ namespace
         const int max_workers = static_cast<int>(beamedge::DefaultThreadPoolSize());
         return beamedge::Clamp(requested, 1, max_workers);
     }
+
+    /** @brief Worker chunks for scan work: all workers when BF is off, capped when BF is on. */
+    int ScanWorkerChunks(const std::shared_ptr<beamedge::ThreadPool> &pool, int item_count, bool bf_active)
+    {
+        int chunks = EffectiveWorkerCount(pool);
+        if (bf_active)
+            chunks = std::min(chunks, SCAN_MAX_WORKER_CHUNKS);
+        return std::max(1, std::min(chunks, item_count));
+    }
 }
 
 beamedge::BeamFormingEngine::BeamFormingEngine()
@@ -85,7 +94,6 @@ beamedge::BeamFormingEngine::~BeamFormingEngine()
 {
     beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->mean_cov_matrix);
     beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->estimate_cov_matrix);
-    beamedge::aligned_vector<Eigen::MatrixXcd>().swap(this->scan_weight_cache);
     beamedge::aligned_vector<Eigen::MatrixXcf>().swap(this->scan_cbf_weight_cache);
 }
 
@@ -123,7 +131,6 @@ void beamedge::BeamFormingEngine::ResetAll()
     this->covariance_snap_window_size = DEFAULT_COVARIANCE_SNAP_WINDOW_SIZE;
     this->adjacent_freq_average_index = DEFAULT_ADJACENT_FREQ_AVERAGE_INDEX;
     this->scan_cache_valid = false;
-    this->scan_cache_use_mvdr_dl = false;
     this->scan_cache_taper_type = DEFAULT_SCAN_TAPER_TYPE;
     this->scan_cache_taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
     this->ResetCovarianceMatrices();
@@ -552,7 +559,6 @@ bool beamedge::BeamFormingEngine::SnapshotScanCovariance(ScanCovarianceSnapshot 
     /* Parseval for the real Hamming-windowed N-point block, one-sided spectrum:
      * sum_{k=0..N/2} |X(k)|^2 = N^2 * mean(w^2) / 2 * V_rms^2. */
     snapshot->spl_offset_db = this->ScanSplOffsetDb();
-    snapshot->update_count = this->covariance_update_count;
     snapshot->first_bin_index = f_lo;
     snapshot->epoch = this->signal_update_epoch;
     snapshot->state_generation = this->covariance_state_generation;
@@ -638,7 +644,8 @@ bool beamedge::BeamFormingEngine::CbfScanFrameContinues(const ScanFrameSnapshot 
 
 void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSnapshot &cov_snapshot,
                                                          int element_count,
-                                                         int direction_count)
+                                                         int direction_count,
+                                                         bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
@@ -653,7 +660,7 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
     if (f_count <= 0 || direction_count <= 0 ||
         static_cast<int>(cov_snapshot.covariance.size()) != f_count)
         return;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_rw_scratch, chunks);
@@ -687,7 +694,8 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
 
 void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanFrameSnapshot &frame,
                                                                      int element_count,
-                                                                     int direction_count)
+                                                                     int direction_count,
+                                                                     bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
@@ -714,7 +722,7 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanF
         spec.spectrum_first_bin + static_cast<int>(spec.spectrum.cols()) - 1 < required_last)
         return;
     acc.epoch = spec.epoch;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
@@ -769,7 +777,8 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanF
 
 void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &frame,
                                                      int element_count,
-                                                     int direction_count)
+                                                     int direction_count,
+                                                     bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const int f_count = acc.frequency_count;
@@ -798,7 +807,7 @@ void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &fr
         interior_weights[3 * t + 2] = block_coeff[t] * spec.adjacent_1;
     }
     const int max_cols = 3 * batch_size;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
@@ -885,12 +894,12 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                                                        const std::vector<double> &alt,
                                                        const std::vector<double> &az,
                                                        double wave_velocity,
-                                                       bool use_mvdr_dl,
                                                        ScanTaperType taper_type,
                                                        double taper_sidelobe_db,
                                                        ScanWeighting weighting,
                                                        bool need_regenerate,
                                                        bool log,
+                                                       bool bf_active,
                                                        const ScanFrameSnapshot &frame)
 {
     RUNTIME_CHECK(res, "bf", "Result pointer cannot be NULL");
@@ -903,10 +912,6 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
     const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
     const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
     const bool covariance_available = static_cast<int>(cov_snapshot.covariance.size()) == f_count;
-    if (use_mvdr_dl && !covariance_available)
-        return false;
-    /* M updates make the covariance full rank; fall back to CBF until then. */
-    const bool use_capon = use_mvdr_dl && covariance_available && cov_snapshot.update_count >= M;
     const Eigen::VectorXd weighting_power =
         beamedge::BuildScanWeightingPower(weighting, cov_snapshot.frequency_list);
     /* Reuse per-call accumulators (single scan caller at a time). */
@@ -921,7 +926,6 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
          * Scan weight W{f, s} = exp(-j * 2 * pi * f * T{s}) depends only on (fs, scan geometry,
          * wave velocity) and is independent of the signal, so it is cached across scan cycles. */
         bool cache_valid = this->scan_cache_valid &&
-                           this->scan_cache_use_mvdr_dl == use_mvdr_dl &&
                            this->scan_cache_taper_type == taper_type &&
                            this->scan_cache_taper_sidelobe_db == taper_sidelobe_db &&
                            this->scan_cache_fs == cov_snapshot.fs &&
@@ -933,54 +937,29 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
         if (need_regenerate || !cache_valid)
         {
             std::lock_guard<std::mutex> lock(this->mut_scan);
-            Eigen::VectorXd scan_taper;
-            if (!use_mvdr_dl)
-            {
-                std::vector<Eigen::Vector3d> positions(static_cast<size_t>(M));
-                for (int m = 0; m < M; ++m)
-                    positions[static_cast<size_t>(m)] = this->array[static_cast<size_t>(m)].position_vector;
-                scan_taper = beamedge::BuildScanTaperWeights(positions, taper_type, taper_sidelobe_db);
-                PARAM_CHECK(static_cast<int>(scan_taper.size()) == M && scan_taper.allFinite() &&
-                                (scan_taper.array() >= 0.0).all() && scan_taper.sum() > 0.0,
-                            "bf", " Invalid scan taper weights.");
-            }
+            std::vector<Eigen::Vector3d> positions(static_cast<size_t>(M));
+            for (int m = 0; m < M; ++m)
+                positions[static_cast<size_t>(m)] = this->array[static_cast<size_t>(m)].position_vector;
+            const Eigen::VectorXd scan_taper =
+                beamedge::BuildScanTaperWeights(positions, taper_type, taper_sidelobe_db);
+            PARAM_CHECK(static_cast<int>(scan_taper.size()) == M && scan_taper.allFinite() &&
+                            (scan_taper.array() >= 0.0).all() && scan_taper.sum() > 0.0,
+                        "bf", " Invalid scan taper weights.");
             /* GetTimeDelay() returns +p.u/c; the beamformer uses tau = -p.u/c. */
             this->scan_timedelay = -this->array.GetTimeDelay(alt, az, wave_velocity);
-            if (use_mvdr_dl)
+            this->scan_cbf_weight_cache.resize(f_count);
+            const Eigen::VectorXf taper_f = scan_taper.cast<float>();
+            for (int i = 0; i < f_count; i++)
             {
-                this->scan_weight_cache.resize(f_count);
-                Eigen::MatrixXd angles(M, k);
-                for (int i = 0; i < f_count; i++)
-                {
-                    double f = cov_snapshot.frequency_list(i);
-                    angles = -2.0 * PI * f * this->scan_timedelay;
-                    Eigen::MatrixXcd weights(M, k);
-                    weights.real() = angles.array().cos().matrix();
-                    weights.imag() = angles.array().sin().matrix();
-                    this->scan_weight_cache[i] = std::move(weights);
-                }
-                this->scan_cbf_weight_cache.clear();
-                this->scan_cbf_weight_cache.shrink_to_fit();
-            }
-            else
-            {
-                this->scan_cbf_weight_cache.resize(f_count);
-                const Eigen::VectorXf taper_f = scan_taper.cast<float>();
-                for (int i = 0; i < f_count; i++)
-                {
-                    double f = cov_snapshot.frequency_list(i);
-                    Eigen::MatrixXf angles = (-2.0 * PI * f * this->scan_timedelay).cast<float>();
-                    Eigen::MatrixXcf weights(M, k);
-                    weights.real() = angles.array().cos().matrix();
-                    weights.imag() = angles.array().sin().matrix();
-                    weights.array().colwise() *= taper_f.array();
-                    this->scan_cbf_weight_cache[i] = weights.adjoint();
-                }
-                this->scan_weight_cache.clear();
-                this->scan_weight_cache.shrink_to_fit();
+                double f = cov_snapshot.frequency_list(i);
+                Eigen::MatrixXf angles = (-2.0 * PI * f * this->scan_timedelay).cast<float>();
+                Eigen::MatrixXcf weights(M, k);
+                weights.real() = angles.array().cos().matrix();
+                weights.imag() = angles.array().sin().matrix();
+                weights.array().colwise() *= taper_f.array();
+                this->scan_cbf_weight_cache[i] = weights.adjoint();
             }
             this->scan_cache_valid = true;
-            this->scan_cache_use_mvdr_dl = use_mvdr_dl;
             this->scan_cache_taper_type = taper_type;
             this->scan_cache_taper_sidelobe_db = taper_sidelobe_db;
             this->scan_cache_fs = cov_snapshot.fs;
@@ -990,108 +969,19 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
             this->scan_cache_freq_list = cov_snapshot.frequency_list;
             ++this->scan_weight_generation;
         }
-        if (use_mvdr_dl)
-        {
-            /* MVDR-DL: compute from the covariance snapshot with diagonal-loaded solving. */
-            if (this->cbf_scan_accumulator.valid ||
-                this->cbf_scan_accumulator.bin_power.size() > 0)
-            {
-                this->cbf_scan_accumulator.valid = false;
-                this->cbf_scan_accumulator.bin_power.resize(0, 0);
-            }
-            const double cbf_scale = 1.0 / (static_cast<double>(M) * static_cast<double>(M));
-            const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
-            const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
-            const std::size_t chunks = static_cast<std::size_t>(n_chunks);
-            beamedge::ResizeIfNeeded(this->scan_partial_power, chunks);
-            beamedge::ResizeIfNeeded(this->scan_rw_scratch, chunks);
-            beamedge::ResizeIfNeeded(this->scan_eig_solver_cache, chunks);
-            beamedge::ResizeIfNeeded(this->scan_ldlt_cache, chunks);
-            beamedge::ResizeIfNeeded(this->scan_loaded_scratch, chunks);
-            beamedge::ResizeIfNeeded(this->scan_denominator_scratch, chunks);
-            for (int c = 0; c < n_chunks; c++)
-            {
-                beamedge::ResizeIfNeeded(this->scan_partial_power[c], 1, k);
-                this->scan_partial_power[c].setZero();
-                beamedge::ResizeIfNeeded(this->scan_rw_scratch[c], M, k);
-                beamedge::ResizeIfNeeded(this->scan_loaded_scratch[c], M, M);
-                beamedge::ResizeIfNeeded(this->scan_denominator_scratch[c], 1, k);
-            }
-            std::vector<std::future<void>> futures;
-            futures.reserve(n_chunks);
-            for (int c = 0; c < n_chunks; c++)
-            {
-                const int start = c * chunk_size;
-                const int end = std::min((c + 1) * chunk_size, f_count);
-                if (start >= end)
-                    break;
-                futures.emplace_back(this->thread_pool->enqueue(
-                    [this, c, start, end, &cov_snapshot, &weighting_power, use_capon, M, cbf_scale]()
-                    {
-                        Eigen::RowVectorXd &acc = this->scan_partial_power[c];
-                        Eigen::MatrixXcd &RW = this->scan_rw_scratch[c];
-                        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> &eig = this->scan_eig_solver_cache[c];
-                        Eigen::LDLT<Eigen::MatrixXcd> &ldlt = this->scan_ldlt_cache[c];
-                        Eigen::MatrixXcd &R_loaded = this->scan_loaded_scratch[c];
-                        Eigen::RowVectorXd &denominator = this->scan_denominator_scratch[c];
-                        for (int i = start; i < end; i++)
-                        {
-                            const Eigen::MatrixXcd &R = cov_snapshot.covariance[i];
-                            const Eigen::MatrixXcd &W = this->scan_weight_cache[i];
-                            bool capon_ok = false;
-                            if (use_capon)
-                            {
-                                /* Diagonal loading caps the condition number at 1e3. */
-                                eig.compute(R);
-                                if (eig.info() == Eigen::Success)
-                                {
-                                    const double lambda_max = eig.eigenvalues().maxCoeff();
-                                    const double lambda_min = eig.eigenvalues().minCoeff();
-                                    const double load = std::max(0.0, lambda_max / 1e3 - lambda_min);
-                                    R_loaded = R;
-                                    R_loaded.diagonal().array() += load;
-                                    ldlt.compute(R_loaded);
-                                    if (ldlt.info() == Eigen::Success)
-                                    {
-                                        RW.noalias() = ldlt.solve(W);
-                                        denominator = (W.array().conjugate() * RW.array()).colwise().sum().real();
-                                        if (RW.allFinite() && (denominator.array() > 0.0).all())
-                                        {
-                                            acc += (weighting_power(i) / denominator.array()).matrix();
-                                            capon_ok = true;
-                                        }
-                                    }
-                                }
-                            }
-                            if (!capon_ok)
-                            {
-                                RW.noalias() = R * W;
-                                acc += (W.array().conjugate() * RW.array()).colwise().sum().real().matrix() *
-                                       (cbf_scale * weighting_power(i));
-                            }
-                        }
-                    }));
-            }
-            beamedge::WaitForAllFutures(futures);
-            for (int c = 0; c < n_chunks; c++)
-                total_power += this->scan_partial_power[c];
-        }
+        /* CBF: maintain per-bin powers from per-block spectra snapshots; keep the
+         * covariance initialization path when covariance is available, otherwise
+         * initialize from the latest block spectrum. */
+        if (this->CbfScanFrameContinues(frame, M, k))
+            this->UpdateCbfScanPower(frame, M, k, bf_active);
+        else if (covariance_available)
+            this->InitializeCbfScanPower(cov_snapshot, M, k, bf_active);
         else
-        {
-            /* CBF: maintain per-bin powers from per-block spectra snapshots; keep the
-             * covariance initialization path when covariance is available, otherwise
-             * initialize from the latest block spectrum. */
-            if (this->CbfScanFrameContinues(frame, M, k))
-                this->UpdateCbfScanPower(frame, M, k);
-            else if (covariance_available)
-                this->InitializeCbfScanPower(cov_snapshot, M, k);
-            else
-                this->InitializeCbfScanPowerFromSpectrum(frame, M, k);
-            if (this->cbf_scan_accumulator.valid &&
-                this->cbf_scan_accumulator.frequency_count == f_count &&
-                this->cbf_scan_accumulator.direction_count == k)
-                total_power.noalias() = weighting_power.transpose() * this->cbf_scan_accumulator.bin_power;
-        }
+            this->InitializeCbfScanPowerFromSpectrum(frame, M, k, bf_active);
+        if (this->cbf_scan_accumulator.valid &&
+            this->cbf_scan_accumulator.frequency_count == f_count &&
+            this->cbf_scan_accumulator.direction_count == k)
+            total_power.noalias() = weighting_power.transpose() * this->cbf_scan_accumulator.bin_power;
     }
     /* Convert to result */
     double max_power = total_power.maxCoeff();

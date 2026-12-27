@@ -99,11 +99,10 @@ namespace beamedge
         std::vector<double> scan_alt, scan_az;                  /* controlled by mut_scan_opt */
         int scan_points_in_hemisphere;                          /* controlled by mut_scan_opt */
         double scan_wave_velocity, scan_alt_min;                /* controlled by mut_scan_opt */
-        bool scan_use_mvdr_dl;                                  /* controlled by mut_scan_opt */
         ScanTaperType scan_taper_type;                          /* controlled by mut_scan_opt */
         double scan_taper_sidelobe_db;                          /* controlled by mut_scan_opt */
         ScanWeighting scan_weighting;                           /* controlled by mut_scan_opt */
-        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (at most SCAN_MAX_RATE_HZ per second) */
+        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (average at most SCAN_MAX_RATE_HZ per second) */
         std::atomic<uint64_t> scan_options_generation{0};       /* incremented when points/alt_min/wave velocity change */
         std::mutex mut_scan_snapshot;                           /* protects scan_snapshot */
         std::shared_ptr<const ScanFrameSnapshot> scan_snapshot; /* published scan frame for the scan thread */
@@ -176,9 +175,6 @@ namespace beamedge
          * @note Control mutex lock: mut_queue.
          */
         void thread_listen_and_read_cbuf();
-
-        /** @brief Read the current scan algorithm mode under scan option lock. */
-        bool ScanUsesMvdrDl();
 
         /** @brief Pop the array signal queue, do beam forming, and issue FIR coefficients. */
         void thread_algorithm();

@@ -27,7 +27,7 @@ Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
   - switching algorithms keeps the covariance matrix warm and preserves the converged estimate without restarting the snapshot count;
   - array geometry is loaded from JSON and normalized to ADC channel order (`A1`-`A8`, `B1`-`B8`).
 - **FIR filter bank** - expected frequency response synthesized from the beamforming weights with FFTW3, converted to FIR coefficients and issued to the FPGA.
-- **Scan mode** - rate-limited covariance snapshots, selectable MVDR-DL or CBF power-map calculation (MVDR-DL falls back to CBF per bin), and normalized scan-frame publication.
+- **Scan mode** - CBF power-map calculation with rate-limited scan updates and normalized scan-frame publication.
 - **Beamforming simulation** - an offline Python model of the covariance, weight, pre-delay/FIR and scan chain with reference figures ([bf-sim](tools/bf-sim/README.md)).
 - **Fault detection and recognition** - feature extraction, RKNN NPU inference and post-processing.
 - **Network service** - single TCP port with framed JSON control messages and binary data streams for beamforming results, scan maps and inference tensors; bounded queues and drop policies protect the real-time path.
@@ -48,7 +48,7 @@ Processing pipeline:
 2. **Beamforming** - `BeamFormingEngine` ingests the frame, updates the spatial covariance matrix, computes per-frequency weights and synthesizes the FIR filter bank.
 3. **Hardware feedback** - pre-delay values and FIR coefficients are written back to the FPGA.
 4. **Inference** - beamformed result frames feed the feature extractor and RKNN model; tensors are published when ready and rate-limited.
-5. **Scan** - when enabled, covariance snapshots are converted to a normalized power map and streamed at a limited rate.
+5. **Scan** - when enabled, CBF power maps are computed from spectrum snapshots and streamed at a limited rate.
 6. **Networking** - control requests and binary data frames are multiplexed over a single TCP session.
 
 ## Requirements
