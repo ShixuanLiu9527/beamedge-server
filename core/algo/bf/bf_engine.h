@@ -106,17 +106,20 @@ namespace beamedge
         /** @brief Build a CBF scan accumulator from the covariance snapshot. */
         void InitializeCbfScanPower(const ScanCovarianceSnapshot &cov_snapshot,
                                     int element_count,
-                                    int direction_count);
+                                    int direction_count,
+                                    bool bf_active);
 
         /** @brief Build a CBF scan accumulator from the last block spectrum when covariance was not updated. */
         void InitializeCbfScanPowerFromSpectrum(const ScanFrameSnapshot &frame,
                                                 int element_count,
-                                                int direction_count);
+                                                int direction_count,
+                                                bool bf_active);
 
         /** @brief Apply the frame's block spectra to the CBF scan accumulator. */
         void UpdateCbfScanPower(const ScanFrameSnapshot &frame,
                                 int element_count,
-                                int direction_count);
+                                int direction_count,
+                                bool bf_active);
 
         /** @brief Select the scan band bin range [f_lo, f_hi] from the frequency grid. */
         bool SelectScanBinRange(int f_total,
@@ -432,6 +435,8 @@ namespace beamedge
          * @param weighting frequency weighting applied to each bin power (Z = unweighted).
          * @param need_regenerate true: regenerate scan weights, false: do not regenerate scan weights.
          * @param log true: output dB SPL, false: output linear power.
+         * @param bf_active true: main BF is active and scan uses at most SCAN_MAX_WORKER_CHUNKS workers;
+         *                  false: main BF is inactive and scan may use all available workers.
          * @param frame published frame captured by SnapshotScanCovariance() and SnapshotScanSpectrum().
          *
          * @retval true: success.
@@ -448,6 +453,7 @@ namespace beamedge
                                   ScanWeighting weighting,
                                   bool need_regenerate,
                                   bool log,
+                                  bool bf_active,
                                   const ScanFrameSnapshot &frame);
 
         /** @brief Reset all. */

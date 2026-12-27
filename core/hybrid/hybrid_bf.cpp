@@ -806,6 +806,7 @@ void beamedge::HybridBeamformer::thread_scan()
                                                               weighting,
                                                               regenerate,
                                                               true,
+                                                              this->bf_enable.load(),
                                                               *scan_frame);
         }
         catch (const std::exception &e)

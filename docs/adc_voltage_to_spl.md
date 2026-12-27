@@ -268,7 +268,10 @@ magnitudes. The algorithm thread computes the channel FFT spectra for each block
 and captures lightweight spectrum snapshots (the scan band bins plus one neighbor
 on each side), publishing them in batches with scan metadata at the scan output
 cadence. The scan thread processes each block in order with the recurrence above
-using the shared worker pool; CBF projections run only in the scan path.
+using the shared worker pool; CBF projections run only in the scan path. Scan
+uses all available workers when the main beamformer is inactive and at most
+`SCAN_MAX_WORKER_CHUNKS` workers when the main beamformer is active, keeping
+main beamforming priority on the shared pool.
 
 Covariance matrices are updated only when the main beamformer needs them;
 scan-only CBF mode skips covariance matrix updates and keeps the computed spectra

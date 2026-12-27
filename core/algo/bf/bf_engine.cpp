@@ -19,6 +19,15 @@ namespace
         const int max_workers = static_cast<int>(beamedge::DefaultThreadPoolSize());
         return beamedge::Clamp(requested, 1, max_workers);
     }
+
+    /** @brief Worker chunks for scan work: all workers when BF is off, capped when BF is on. */
+    int ScanWorkerChunks(const std::shared_ptr<beamedge::ThreadPool> &pool, int item_count, bool bf_active)
+    {
+        int chunks = EffectiveWorkerCount(pool);
+        if (bf_active)
+            chunks = std::min(chunks, SCAN_MAX_WORKER_CHUNKS);
+        return std::max(1, std::min(chunks, item_count));
+    }
 }
 
 beamedge::BeamFormingEngine::BeamFormingEngine()
@@ -635,7 +644,8 @@ bool beamedge::BeamFormingEngine::CbfScanFrameContinues(const ScanFrameSnapshot 
 
 void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSnapshot &cov_snapshot,
                                                          int element_count,
-                                                         int direction_count)
+                                                         int direction_count,
+                                                         bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const int f_count = static_cast<int>(cov_snapshot.frequency_list.size());
@@ -650,7 +660,7 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
     if (f_count <= 0 || direction_count <= 0 ||
         static_cast<int>(cov_snapshot.covariance.size()) != f_count)
         return;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_rw_scratch, chunks);
@@ -684,7 +694,8 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPower(const ScanCovarianceSna
 
 void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanFrameSnapshot &frame,
                                                                      int element_count,
-                                                                     int direction_count)
+                                                                     int direction_count,
+                                                                     bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const ScanCovarianceSnapshot &cov_snapshot = frame.covariance;
@@ -711,7 +722,7 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanF
         spec.spectrum_first_bin + static_cast<int>(spec.spectrum.cols()) - 1 < required_last)
         return;
     acc.epoch = spec.epoch;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
@@ -766,7 +777,8 @@ void beamedge::BeamFormingEngine::InitializeCbfScanPowerFromSpectrum(const ScanF
 
 void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &frame,
                                                      int element_count,
-                                                     int direction_count)
+                                                     int direction_count,
+                                                     bool bf_active)
 {
     CbfScanAccumulator &acc = this->cbf_scan_accumulator;
     const int f_count = acc.frequency_count;
@@ -795,7 +807,7 @@ void beamedge::BeamFormingEngine::UpdateCbfScanPower(const ScanFrameSnapshot &fr
         interior_weights[3 * t + 2] = block_coeff[t] * spec.adjacent_1;
     }
     const int max_cols = 3 * batch_size;
-    const int n_chunks = std::min({EffectiveWorkerCount(this->thread_pool), SCAN_MAX_WORKER_CHUNKS, f_count});
+    const int n_chunks = ScanWorkerChunks(this->thread_pool, f_count, bf_active);
     const int chunk_size = (f_count + n_chunks - 1) / n_chunks;
     const std::size_t chunks = static_cast<std::size_t>(n_chunks);
     beamedge::ResizeIfNeeded(this->scan_projection_scratch, chunks);
@@ -887,6 +899,7 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
                                                        ScanWeighting weighting,
                                                        bool need_regenerate,
                                                        bool log,
+                                                       bool bf_active,
                                                        const ScanFrameSnapshot &frame)
 {
     RUNTIME_CHECK(res, "bf", "Result pointer cannot be NULL");
@@ -960,11 +973,11 @@ bool beamedge::BeamFormingEngine::ScanForPositionPower(std::vector<double> *res,
          * covariance initialization path when covariance is available, otherwise
          * initialize from the latest block spectrum. */
         if (this->CbfScanFrameContinues(frame, M, k))
-            this->UpdateCbfScanPower(frame, M, k);
+            this->UpdateCbfScanPower(frame, M, k, bf_active);
         else if (covariance_available)
-            this->InitializeCbfScanPower(cov_snapshot, M, k);
+            this->InitializeCbfScanPower(cov_snapshot, M, k, bf_active);
         else
-            this->InitializeCbfScanPowerFromSpectrum(frame, M, k);
+            this->InitializeCbfScanPowerFromSpectrum(frame, M, k, bf_active);
         if (this->cbf_scan_accumulator.valid &&
             this->cbf_scan_accumulator.frequency_count == f_count &&
             this->cbf_scan_accumulator.direction_count == k)
