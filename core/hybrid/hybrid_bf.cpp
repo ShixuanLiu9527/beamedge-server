@@ -189,6 +189,12 @@ bool beamedge::HybridBeamformer::ScanSwitch() const
     return this->scan_enable.load();
 }
 
+bool beamedge::HybridBeamformer::ScanUsesMvdrDl()
+{
+    std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
+    return this->scan_use_mvdr_dl;
+}
+
 bool beamedge::HybridBeamformer::SetScanEnabled(bool enable, const beamedge::HybridBeamformerConfig &config)
 {
     if (enable)
@@ -1169,10 +1175,16 @@ void beamedge::HybridBeamformer::thread_algorithm()
             std::lock_guard<std::mutex> lock(this->mut_alg); /* LOCK */
             /* Step 1: Push data to Beam forming algorithm (channel buffers are moved in) */
             this->bf->InputSignal(std::move(signal));
-            /* Step 2: Update covariance matrix */
             const bool scan_active = this->scan_enable.load() &&
                                      (!this->consumer_gate_ || this->consumer_gate_());
-            this->bf->UpdateCovarianceMatrix();
+            const bool bf_active = this->bf_enable.load();
+            /* CBF-only scan and no_bf pass-through can use spectra without covariance; MVDR scan and adaptive BF need covariance. */
+            const bool need_covariance = (bf_active && !bypass_beamforming) ||
+                                         (scan_active && this->ScanUsesMvdrDl());
+            /* Step 2: Compute channel spectra (FFT) and, when needed, update covariance matrices. */
+            this->bf->UpdateSignalSpectrum();
+            if (need_covariance)
+                this->bf->UpdateCovarianceMatrixFromSpectrum();
             /* - Snapshot the per-block spectrum and publish scan frames [SCAN_MAX_RATE_HZ] times per sec. - */
             if (scan_active)
             {
@@ -1184,7 +1196,10 @@ void beamedge::HybridBeamformer::thread_algorithm()
                     auto frame = std::make_shared<beamedge::ScanFrameSnapshot>();
                     std::lock_guard<std::mutex> snapshot_lock(this->mut_scan_snapshot); /* LOCK */
                     if (!pending_scan_spectra.empty() &&
-                        this->bf->SnapshotScanCovariance(&frame->covariance, this->bf_freq__lo, this->bf_freq__hi))
+                        this->bf->SnapshotScanCovariance(&frame->covariance,
+                                                         this->bf_freq__lo,
+                                                         this->bf_freq__hi,
+                                                         need_covariance))
                     {
                         frame->spectra = std::move(pending_scan_spectra);
                         pending_scan_spectra.clear();

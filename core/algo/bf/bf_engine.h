@@ -19,17 +19,18 @@ namespace beamedge
      *
      * @note Captured by BeamFormingEngine::SnapshotScanCovariance() while the caller
      * @note holds its own lock (fast copy), published in ScanFrameSnapshot and
-     * @note consumed by the scan thread.
+     * @note consumed by the scan thread. For CBF-only scan-only mode covariance may
+     * @note be empty while frequency metadata is still populated.
      */
     struct ScanCovarianceSnapshot
     {
-        aligned_vector<Eigen::MatrixXcd> covariance; /* In-band covariance matrices, size = f_count */
+        aligned_vector<Eigen::MatrixXcd> covariance; /* In-band covariance matrices, size = f_count; may be empty for metadata-only snapshots */
         Eigen::VectorXd frequency_list;              /* In-band bin frequencies, size = f_count */
         double fs = 0.0;                             /* Sampling frequency at snapshot time */
         double spl_offset_db = 0.0;                  /* Offset added to 10*log10(scan power) to obtain dB SPL */
         int update_count = 0;                        /* Covariance update count at snapshot time, capped at M */
-        int first_bin_index = 0;                     /* Global engine frequency-bin index of covariance[0] */
-        uint64_t epoch = 0;                          /* Covariance update epoch at snapshot time */
+        int first_bin_index = 0;                     /* Global engine frequency-bin index of frequency_list[0] */
+        uint64_t epoch = 0;                          /* Signal block epoch at snapshot time */
         uint64_t state_generation = 0;               /* Covariance reset/fitting-parameter generation */
     };
 
@@ -51,7 +52,7 @@ namespace beamedge
         double alpha_1 = 0.0;          /* 1 - alpha */
         double adjacent = 0.0;         /* Frequency-smoothing center weight */
         double adjacent_1 = 0.0;       /* Frequency-smoothing side weight */
-        uint64_t epoch = 0;            /* Covariance update epoch */
+        uint64_t epoch = 0;            /* Signal block epoch */
         uint64_t state_generation = 0; /* Covariance reset/fitting-parameter generation */
     };
 
@@ -108,6 +109,11 @@ namespace beamedge
                                     int element_count,
                                     int direction_count);
 
+        /** @brief Build a CBF scan accumulator from the last block spectrum when covariance was not updated. */
+        void InitializeCbfScanPowerFromSpectrum(const ScanFrameSnapshot &frame,
+                                                int element_count,
+                                                int direction_count);
+
         /** @brief Apply the frame's block spectra to the CBF scan accumulator. */
         void UpdateCbfScanPower(const ScanFrameSnapshot &frame,
                                 int element_count,
@@ -145,7 +151,7 @@ namespace beamedge
         Eigen::VectorXd scan_cache_freq_list;                   /* Cache key: in-band frequency list, controlled by mut_scan */
         uint64_t scan_weight_generation = 0;                    /* Incremented when the scan weight cache is rebuilt, controlled by mut_scan */
 
-        uint64_t covariance_update_epoch = 0;                    /* Incremented after every UpdateCovarianceMatrix(), algorithm thread only */
+        uint64_t signal_update_epoch = 0;                        /* Incremented after every UpdateSignalSpectrum(), algorithm thread only */
         uint64_t covariance_state_generation = 0;                /* Incremented on covariance reset / fitting parameter change, algorithm thread only */
         CbfScanAccumulator cbf_scan_accumulator;                 /* Incremental CBF scan power state, scan thread only */
         BeamFormingArray array;                                  /* beamforming array (also provides scan geometry) */
@@ -268,7 +274,25 @@ namespace beamedge
 
         /* STEP 3: UPDATE COVARIANCE MATRIX */
 
-        /** @brief Update covariance matrix. */
+        /**
+         * @brief Compute the channel FFT spectra of the current block without updating covariance matrices.
+         *
+         * @note Call after InputSignal() and before SnapshotScanSpectrum().
+         */
+        void UpdateSignalSpectrum();
+
+        /**
+         * @brief Update covariance matrices from the spectrum computed by UpdateSignalSpectrum().
+         *
+         * @note Requires UpdateSignalSpectrum() to have run for the current block.
+         */
+        void UpdateCovarianceMatrixFromSpectrum();
+
+        /**
+         * @brief Compute channel spectra and update covariance matrices.
+         *
+         * @note Equivalent to UpdateSignalSpectrum() followed by UpdateCovarianceMatrixFromSpectrum().
+         */
         void UpdateCovarianceMatrix();
 
         /**
@@ -361,21 +385,23 @@ namespace beamedge
          * @param snapshot output snapshot.
          * @param freq_lo lower boundary of the scanned frequency band (unit: Hz). <= 0 means no lower bound.
          * @param freq_hi upper boundary of the scanned frequency band (unit: Hz). <= 0 means no upper bound.
+         * @param include_covariance true: copy covariance matrices; false: metadata only, covariance stays empty.
          *
          * @retval true: success.
          * @retval false: failed (e.g. covariance matrix not ready).
          */
         bool SnapshotScanCovariance(ScanCovarianceSnapshot *snapshot,
                                     double freq_lo,
-                                    double freq_hi);
+                                    double freq_hi,
+                                    bool include_covariance = true);
 
         /**
          * @brief Snapshot the in-band spectra of the current block for CBF scan updates.
          *
          * @note Copies the scan band bins plus one neighbor bin on each side so the
          * @note scan thread can evaluate the frequency-smoothed CBF power recurrence.
-         * @note Must be called after UpdateCovarianceMatrix() and before the next
-         * @note InputSignal() while the signal buffer is stable.
+         * @note Must be called after UpdateSignalSpectrum() (or UpdateCovarianceMatrix())
+         * @note and before the next InputSignal() while the signal buffer is stable.
          *
          * @param snapshot output snapshot.
          * @param freq_lo lower boundary of the scanned frequency band (unit: Hz). <= 0 means no lower bound.
