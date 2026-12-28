@@ -432,7 +432,7 @@
 | :--- | :--- | :--- |
 | `mode` | string | 已生效的运行模式档位 |
 
-选择运行模式性能档位, 控制 CBUF/算法轮询、扫描更新上限和推理触发上限. 这些档位只调整运行中的 worker 速率, FPGA 仍保持供电和运行, 不属于第 14 节的待机模式. 无需重启服务器即可生效; 服务器重启后恢复为 `performance`. 所有档位下 DMA descriptor 轮询保持 DMA package 更新频率的 3 倍, 避免丢帧. 没有控制客户端连接时仍生效现有的空闲挂起和 FPGA 低功耗状态. 错误: `3` 缺少或非法模式.
+选择运行模式性能档位. 这些档位只调整运行中的 worker 速率, FPGA 仍保持供电和运行, 不属于待机模式. 档位速率与行为见 [功耗与待机管理](power_management_cn.md). 错误: `3` 缺少或非法模式.
 
 #### 4.6.4 持久化配置命令
 
@@ -645,11 +645,11 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 - 只有 `update-port > 0` 且 `update-token` 非空时升级服务才启动.
 - 升级帧使用与第 2 节相同的 40 字节帧格式. 该端口入站帧最大 payload 为协议上限 `8388608` 字节.
 - 同一时间处理一个连接: 一个升级或 FPGA 待机控制 `CONTROL_REQUEST`, 或从 `UPDATE_HELLO` 开始的上传会话.
-- 升级和 FPGA 待机控制命令使用标准控制 JSON 信封 (第 4.1 节) 在 `8081` 通信; `CONTROL_RESPONSE` 回显 `request_id`. 端口 `8080` 不处理服务器升级和 FPGA 待机控制命令. FPGA 待机命令见第 14 节.
+- 升级和 FPGA 待机控制命令使用标准控制 JSON 信封 (第 4.1 节) 在 `8081` 通信; `CONTROL_RESPONSE` 回显 `request_id`. 端口 `8080` 不处理服务器升级和 FPGA 待机控制命令. FPGA 待机命令见 [功耗与待机管理](power_management_cn.md).
 
 ### 11.2 消息
 
-端口 `8081` 升级控制命令 (同一监听端口也支持第 14 节的 FPGA 待机命令):
+端口 `8081` 升级控制命令 (同一监听端口也支持 [功耗与待机管理](power_management_cn.md) 中的 FPGA 待机命令):
 
 | 命令 | params | 响应 params |
 | :--- | :--- | :--- |
@@ -657,7 +657,7 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 | `update_cancel` | `{"token":"..."}` | `state: "idle"` |
 | `update_status` | `{}` | `state`, `from_version`, `to_version`, `message`, `updated_at`, `current_version` |
 
-`update_prepare` 校验 token, 清除暂存上传文件并将升级状态设为 `prepared`. 它不停止波束形成器; 应用阶段会停止并重启 server 与 updater 两个服务. `force` 启用时仅跳过已安装与包内 `configs/hardware/fpga_config.json` 的一致性比较; SHA-256、压缩包安全、版本元数据、架构和 kernel vermagic 校验仍然执行, 包内硬件配置会在应用阶段安装. 错误码遵循第 4.3 节: `3` force/参数非法, `6` 状态写入失败, `7` token 错误, `8` 升级正在应用.
+`update_prepare` 校验 token, 清除暂存上传文件并将升级状态设为 `prepared`. 它不停止波束形成器; 应用阶段会停止并重启 server 与 updater 两个服务. `force` 启用时仅跳过已安装与包内 `configs/hardware/fpga_config.json` 的一致性比较; SHA-256, 压缩包安全, 版本元数据, 架构和 kernel vermagic 校验仍然执行, 包内硬件配置会在应用阶段安装. 错误码遵循第 4.3 节: `3` force/参数非法, `6` 状态写入失败, `7` token 错误, `8` 升级正在应用.
 
 端口 `8081` 上传帧:
 
@@ -724,10 +724,10 @@ bash ./scripts/update/apply_update.sh --verify \
 - 再次校验升级包并持有 `.update/lock`, 同时校验新 updater 二进制 (`--help`) 和两个服务单元模板.
 - 如果 `beamedge-server.service` 或 `beamedge-updater.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 和 `/run/beamedge-updater.pid` 启停, 并通过 `run_server.sh` / `run_updater.sh` 重启.
 - 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
-- 停止 server 和 updater, 原子替换两个二进制、脚本、运行时文件、配置和服务单元, 执行 `systemctl daemon-reload`, 启用 updater 服务, 然后启动 updater 和 server.
+- 停止 server 和 updater, 原子替换两个二进制, 脚本, 运行时文件, 配置和服务单元, 执行 `systemctl daemon-reload`, 启用 updater 服务, 然后启动 updater 和 server.
 - 最多等待 30 秒直到两个服务/PID 存活且控制端口与升级端口可建立 TCP 连接, 然后要求两个主 PID 在稳定窗口内保持不变并持续健康 (默认 5 秒, 可用 `BEAMEDGE_HEALTH_STABILITY_SECONDS` 调整), 用于捕获"先监听后崩溃"的程序.
 - force 模式下如果未枚举到 Xilinx PCIe 设备, 启动前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统.
-- 普通模式下替换或健康检查失败时恢复备份文件、updater 二进制和两个服务单元 (重新 `daemon-reload`) 并重启旧服务. 从没有独立 updater 的旧版本升级时会安装 updater 服务; 回滚时停止并移除它, 恢复旧 server 内置升级监听.
+- 普通模式下替换或健康检查失败时恢复备份文件, updater 二进制和两个服务单元 (重新 `daemon-reload`) 并重启旧服务. 从没有独立 updater 的旧版本升级时会安装 updater 服务; 回滚时停止并移除它, 恢复旧 server 内置升级监听.
 - 将最终状态写入 `beamedge/update_state.json`.
 
 完整升级/降级流程与回滚细节见 [更新流程](update_flow_cn.md).
@@ -823,7 +823,7 @@ bash ./scripts/update/apply_update.sh --verify \
 - `get_array_config` 在 `params.array_config` 中返回当前保存的文件内容 (schema 与 `configs/array_config.json` 相同). 服务器升级进行中仍允许调用.
 - `set_array_config` 接收 `params.array_config` 完整 JSON 对象, 使用与启动时相同的 `BeamFormingArray` 规则校验阵列几何, 并原子写入 `configs/array_config.json`. 不会重启正在运行的波束形成器; 结果包含 `"effective":"next_start"`. `beam_forming_array` schema 见 `configs/array_config.json`.
 - `beam_forming_array.info` 接受字符串字段 `sensitivity-at-1kHz-dB` (有符号, dB re 1 V/Pa RMS at 1 kHz) 和 `op-amp-gain` (线性 V/V, 必须为正); 用于将扫描结果换算为 dB SPL (见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)), 并可通过 `read_algorithm_parameters` 查询. 缺失字段回退为默认值 `"0.0"` 和 `"1.0"`; 字段存在时必须为有限数值且增益为正.
-- `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标、导向矢量、预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
+- `beam_forming_array.info.mirror` 接受 `"true"` 或 `"false"` (缺省为 `"false"`). 设为 `"true"` 时对 16 个 ADC 通道做镜像映射 (`A1`<->`B8`, `A2`<->`B7`, ..., `A8`<->`B1`), 用于补偿排线反接; 不需要修改配置文件中各阵元的 `adc-channel`. 阵列坐标, 导向矢量, 预延迟和 FIR 系数都会使用镜像后的映射; `no_bf` 直通通道仍按硬件 ADC 通道顺序选择.
 
 ### 13.2 FIR 配置
 
@@ -833,43 +833,12 @@ bash ./scripts/update/apply_update.sh --verify \
 - 成功后服务端只修改 `length`, 保留其他字段, 原子写入 `configs/fir_config.json`, 不重启波束形成器, 返回 `length` 和 `"effective":"next_start"`.
 - 非法值返回错误 `3`.
 
-## 14. FPGA 待机模式 (端口 8081)
+## 14. 功耗与待机管理
 
-待机模式与端口 `8080` 上 `set_power_mode` 选择的运行模式不同: `performance`, `balanced` 和 `low_power` 只是运行模式的性能档位, FPGA 仍保持供电和运行. 待机模式用于关闭 FPGA 及采样板电源.
-
-FPGA 电源由 GPIO0_A5 控制, 设备树将其暴露为 `/sys/class/leds/fpga-power/brightness` (`0` 关闭电源, 非零亮度打开电源). 因为 `beamedge-server` 持有 `/dev/xdma*` 设备, 断电前必须先停止服务器, 所以待机控制由常驻的 `beamedge-updater` 在 `8081` 端口提供, 而不是控制端口 `8080`. 帧格式和控制请求/响应信封与第 2 节和 4.1 节相同.
-
-### 14.1 命令
-
-| 命令 | params | 响应 params |
-| :--- | :--- | :--- |
-| `get_standby_status` | `{}` | 下方状态字段 (无需 token) |
-| `enter_standby` | `{"token":"<update-token>"}` | 下方状态字段 |
-| `exit_standby` | `{"token":"<update-token>"}` | 下方状态字段 |
-| `restart_fpga` | `{"token":"<update-token>"}` | 下方状态字段 |
-
-状态字段 (遵循 4.2 节, 数值均为十进制字符串):
-
-| 字段 | 说明 |
-| :--- | :--- |
-| `state` | `running`, `standby`, `entering_standby`, `exiting_standby`, `restarting_fpga` 或 `error` |
-| `gpio` | 当前 `fpga-power/brightness` 状态: `1` (供电/运行), `0` (待机) 或 `unknown` |
-| `min_interval_sec` | 配置的两次进入待机最小间隔, 不会低于 `60` |
-| `next_standby_allowed_in_sec` | 距离下次允许 `enter_standby` 或 `restart_fpga` 的秒数; 允许时为 `0` |
-| `last_error` | 最近一次状态切换失败原因, 无错误时为空字符串 |
-| `updated_at` | 最近一次状态切换的 UTC ISO 时间 |
-
-### 14.2 行为
-
-- `enter_standby` 执行受控流程: 停止 `beamedge-server`, 卸载 `xdma`, 从 `/sys/bus/pci/devices` 移除 Xilinx PCIe endpoint, 然后将 fpga-power GPIO 拉低. 同时重新应用低功耗服务配置 (停止/禁用/mask 所有非 server 服务, 卸载 WiFi/蓝牙模块, 关闭 HDMI), 并将 SoC 置入不挂起的低功耗状态: CPU cpufreq governor 设为 `powersave` (最低频率), DMC devfreq governor 设为 `powersave`, 解绑 NPU 驱动以关闭其电源域, 解绑 HDMI 控制器, 并卸载 WiFi/蓝牙 USB 模块. 整个过程中 updater 继续在 `8081` 端口监听.
-- `exit_standby` 恢复保存的 CPU/DMC governor 和 NPU 驱动绑定, 将 GPIO 拉高, 等待 FPGA 上电配置完成, 重新扫描 PCIe 以重新枚举 endpoint 并分配 BAR, 启动 `beamedge-server` (由其重新加载 `xdma`), 并等待 `/dev/xdma0_user` 和 `8080` 端口就绪. WiFi/蓝牙模块和其他所有与 server 无关的服务保持禁用 (仅 `beamedge_power_mode.sh developer ...` 会加载模块/恢复服务), 由于板子只使用串口终端, HDMI 控制器保持解绑状态.
-- `restart_fpga` 依次执行 `enter_standby` 和 `exit_standby` 流程.
-- 状态切换在 updater 后台异步执行. 命令立即返回, `state` 为 `entering_standby`, `exiting_standby` 或 `restarting_fpga`; 客户端轮询 `get_standby_status` 直到 `state` 变为 `running`, `standby` 或 `error`.
-- 已处于 `running` 时调用 `exit_standby`, 或已处于 `standby` 时调用 `enter_standby`, 直接返回 `ok:true`, 不启动状态切换.
-- 状态切换进行中再次发送待机命令返回错误 `5` (BUSY). token 缺失或错误返回错误 `7` (UNAUTHORIZED). 服务器升级进行中待机命令返回错误 `8` (UPDATING); 待机切换进行中 `update_prepare` 返回错误 `5`.
-- 两次进入待机 (`enter_standby` 或 `restart_fpga` 的进入待机阶段) 的最小间隔为 `60` 秒, 可通过 `configs/server_config.json` 的 `standby-min-interval-sec` 配置, 小于 `60` 的值会被提升为 `60`. 冷却期内请求进入待机/重启 FPGA 返回错误 `5`, 响应包含状态字段和 `retry_after_sec`. `enter_standby` 后可立即调用 `exit_standby` 返回运行模式; 下一次 `enter_standby`/`restart_fpga` 仍按上一次进入待机完成时间计算间隔.
-- 运行期待机控制要求板子启动时 FPGA 电源已能使能 (设备树 `fpga-power` 默认打开且 PCIe host 已枚举). 它不能恢复开机阶段已失败的 `rk-pcie` host 初始化; 该情况仍需重启板子.
-- 板端也可手动执行底层脚本 `sudo bash scripts/runtime/beamedge_fpga_standby.sh enter|exit|status`; `60` 秒冷却由 updater 协议管理器强制执行.
+运行模式性能档位 (`8080` 端口 `set_power_mode`) 以及 FPGA/SoC 待机模式
+(`8081` 端口 `get_standby_status`, `enter_standby`, `exit_standby`,
+`restart_fpga`) 统一记录在 [功耗与待机管理](power_management_cn.md),
+包括低功耗服务配置以及待机所需的设备与平台要求.
 
 ---
 

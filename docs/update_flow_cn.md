@@ -121,21 +121,21 @@ apply 脚本停止旧的 server 和 updater. 步骤:
 2. 判断重启模式:
    - **systemd 模式**: `beamedge-server.service` 或 `beamedge-updater.service`
      处于活动状态, 使用 `systemctl stop/start` 和 `systemctl is-active`.
-   - **手动模式**: 通过 `/run/beamedge.pid`、`/run/beamedge-updater.pid` 或匹配
+   - **手动模式**: 通过 `/run/beamedge.pid`, `/run/beamedge-updater.pid` 或匹配
      进程启停, 并使用 `run_server.sh` / `run_updater.sh` (setsid/nohup) 重启,
      日志写入 `.update/server.log` / `.update/updater.log`.
 3. 从包中解压 `beamedge/server`, `beamedge/beamedge-updater`,
-   `beamedge/version.json`, `beamedge/configs/array_config.json`, updater 文件、
-   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`、两个服务单元模板、
+   `beamedge/version.json`, `beamedge/configs/array_config.json`, updater 文件,
+   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`, 两个服务单元模板,
    `xdma.ko`, `fftw3/` 和 `rknpu2/`; force 模式还会解压
    `beamedge/configs/hardware/fpga_config.json`. 合并生成目标 `array_config.json`.
-   备份当前二进制、脚本、配置、库以及发生变化的服务单元到
-   `.update/backup-<timestamp>-<from_version>.bak/`. 校验脚本语法、helper/updater
+   备份当前二进制, 脚本, 配置, 库以及发生变化的服务单元到
+   `.update/backup-<timestamp>-<from_version>.bak/`. 校验脚本语法, helper/updater
    的 `--help` 以及两个服务模板渲染结果. 当前正在执行的 apply 脚本后续操作使用备份目录中的 helper,
    避免替换 helper 影响本次事务. 解压后校验 `run_server.sh`/`run_updater.sh`/`beamedge_power_mode.sh`/`beamedge_fpga_standby.sh` 的 bash 语法和 helper
    可执行, 并校验服务单元模板能正常渲染.
 4. 停止正在运行的 server 和 updater.
-5. 原子替换两个二进制、`beamedge/version.json`、updater 文件和脚本、
+5. 原子替换两个二进制, `beamedge/version.json`, updater 文件和脚本,
    `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`,
    `rknpu2/` 和合并后的 `configs/array_config.json` (force 模式还包括
    `configs/hardware/fpga_config.json`; 文件先写到 `.update/` 下的临时文件再 `mv`,
@@ -151,7 +151,7 @@ apply 脚本停止旧的 server 和 updater. 步骤:
    持续健康, 用于捕获"先监听后崩溃"的程序.
 9. 成功后写入 `state: "success"`, 删除暂存的升级包和元数据, 清理临时文件, 并在
    `.update/` 下只保留最近的两个 `.bak` 备份目录.
-10. 健康检查失败 (或替换失败) 时, 普通模式恢复备份的 server/updater 二进制、
+10. 健康检查失败 (或替换失败) 时, 普通模式恢复备份的 server/updater 二进制,
     文件和服务单元并再次执行 `systemctl daemon-reload`, 重启备份服务, 写入
     `state: "rolled_back"` (若备份版本也无法启动则为 `failed`). 从没有独立 updater
     的旧版本升级时会安装 updater; 回滚时停止并移除它, 恢复旧 server 内置升级监听.

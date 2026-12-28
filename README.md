@@ -1,6 +1,6 @@
 # <img src="docs/logo_silver.svg" alt="BeamEdge logo" width="24" height="24" /> BeamEdge Board-side Server
 
-**Integrated Acoustic Beamforming & Recognition Platform · Board-side Server**
+**Integrated Acoustic Beamforming & Recognition Platform - Board-side Server**
 
 <img src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg?style=flat-square" alt="C++17" /> <img src="https://img.shields.io/badge/CMake-%E2%89%A5%203.10-064F8C.svg?style=flat-square" alt="CMake >= 3.10" /> <img src="https://img.shields.io/badge/platform-Linux%20%7C%20ARM64-lightgrey.svg?style=flat-square" alt="Platform" />
 
@@ -99,8 +99,8 @@ Artifacts are written to `build/` (`server`, `tools/fpga-cli/fpga_tool`, `xdma/x
 
 Pushing a `v*` tag starts [`.github/workflows/server-release.yml`](.github/workflows/server-release.yml), which verifies the tag and release notes, cross-compiles the server, stages `beamedge/` with the prebuilt XDMA module, and publishes the following files on the [GitHub Releases page](https://github.com/ShixuanLiu9527/beamedge-server/releases):
 
-- `BeamEdge-Server-<version>-aarch64.tar.gz` — runtime package whose `beamedge/` tree matches the local build output.
-- `SHA256SUMS.txt` — SHA-256 checksum of the archive.
+- `BeamEdge-Server-<version>-aarch64.tar.gz` - runtime package whose `beamedge/` tree matches the local build output.
+- `SHA256SUMS.txt` - SHA-256 checksum of the archive.
 
 Create and push a release tag:
 
@@ -148,7 +148,7 @@ The runtime configuration files are:
 
 ## Network Protocol
 
-The server uses a framed TCP protocol: JSON control commands and binary data streams on port `8080` (default), plus an update and FPGA standby control protocol on port `8081` (default) with SHA-256 verification. See [Protocol](docs/protocol_cmd.md) for the complete command set, error codes, payload layouts and the server update/model update/FPGA standby flows.
+The server uses a framed TCP protocol: JSON control commands and binary data streams on port `8080` (default), plus an update and FPGA standby control protocol on port `8081` (default) with SHA-256 verification. See [Protocol](docs/protocol_cmd.md) for the complete command set, error codes and payload layouts, and [Power Management](docs/power_management.md) for running modes, the low-power service profile and FPGA/SoC standby mode.
 
 ## FPGA Debug Tool
 
@@ -166,6 +166,7 @@ See [FPGA Tool Usage](docs/ug-fpga-tool.md) for details.
 - [Build Pipeline](docs/build_pipeline.md) - local build and GitHub release flows.
 - [Update Flow](docs/update_flow.md) - server update, model upload and array config flows.
 - [Network Protocol](docs/protocol_cmd.md)
+- [Power Management](docs/power_management.md) - running modes, low-power service profile and FPGA/SoC standby mode.
 - [ADC Voltage to SPL](docs/adc_voltage_to_spl.md)
 - [FPGA Tool Manual](docs/ug-fpga-tool.md)
 - [Beamforming Simulation](tools/bf-sim/README.md) - Python model, formulas and result figures.
