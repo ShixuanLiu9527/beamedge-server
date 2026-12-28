@@ -3,7 +3,8 @@
 #
 # The update replaces beamedge/server, beamedge/version.json, the updater files
 # under beamedge/scripts/update/, the startup scripts
-# beamedge/scripts/runtime/run_server.sh and beamedge/scripts/runtime/beamedge_power_mode.sh,
+# beamedge/scripts/runtime/run_server.sh, beamedge/scripts/runtime/beamedge_power_mode.sh
+# and beamedge/scripts/runtime/beamedge_fpga_standby.sh,
 # xdma.ko, fftw3/ and rknpu2/.
 # It also partially replaces beamedge/configs/array_config.json: the package
 # beam_forming_array.format and beam_forming_array.info sections are installed
@@ -249,6 +250,7 @@ verify_package()
     grep -qx 'beamedge/scripts/runtime/run_server.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/run_server.sh"; }
     grep -qx 'beamedge/scripts/runtime/run_updater.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/run_updater.sh"; }
     grep -qx 'beamedge/scripts/runtime/beamedge_power_mode.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/beamedge_power_mode.sh"; }
+    grep -qx 'beamedge/scripts/runtime/beamedge_fpga_standby.sh' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/runtime/beamedge_fpga_standby.sh"; }
     grep -qx 'beamedge/scripts/setup/beamedge-server.service.template' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/setup/beamedge-server.service.template"; }
     grep -qx 'beamedge/scripts/setup/beamedge-updater.service.template' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/scripts/setup/beamedge-updater.service.template"; }
     grep -qx 'beamedge/xdma.ko' "${list_file}" || { rm -f "${list_file}"; die "package missing beamedge/xdma.ko"; }
@@ -600,6 +602,12 @@ rollback_server()
     else
         rm -f "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_power_mode.sh" 2>/dev/null || true
     fi
+    if [ -f "${backup_dir}/scripts/runtime/beamedge_fpga_standby.sh" ]; then
+        replace_file "${backup_dir}/scripts/runtime/beamedge_fpga_standby.sh" \
+            "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_fpga_standby.sh" 0755 || true
+    else
+        rm -f "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_fpga_standby.sh" 2>/dev/null || true
+    fi
     if [ "${HAD_RUN_UPDATER}" -eq 1 ] && [ -f "${backup_dir}/scripts/runtime/run_updater.sh" ]; then
         replace_file "${backup_dir}/scripts/runtime/run_updater.sh" \
             "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" 0755 || true
@@ -749,6 +757,7 @@ apply_update()
         beamedge/scripts/update/apply_update.sh beamedge/scripts/update/beamedge-update-tool \
         beamedge/scripts/runtime/run_server.sh beamedge/scripts/runtime/run_updater.sh \
         beamedge/scripts/runtime/beamedge_power_mode.sh \
+        beamedge/scripts/runtime/beamedge_fpga_standby.sh \
         beamedge/scripts/setup/beamedge-server.service.template \
         beamedge/scripts/setup/beamedge-updater.service.template \
         beamedge/xdma.ko beamedge/fftw3 beamedge/rknpu2)
@@ -764,6 +773,7 @@ apply_update()
     local run_script_src="${work_dir}/beamedge/scripts/runtime/run_server.sh"
     local run_updater_src="${work_dir}/beamedge/scripts/runtime/run_updater.sh"
     local power_mode_src="${work_dir}/beamedge/scripts/runtime/beamedge_power_mode.sh"
+    local fpga_standby_src="${work_dir}/beamedge/scripts/runtime/beamedge_fpga_standby.sh"
     local updater_src="${work_dir}/beamedge/beamedge-updater"
     local service_template_src="${work_dir}/beamedge/scripts/setup/beamedge-server.service.template"
     local updater_service_template_src="${work_dir}/beamedge/scripts/setup/beamedge-updater.service.template"
@@ -783,6 +793,7 @@ apply_update()
     [ -f "${run_script_src}" ] || { rm -rf "${work_dir}"; die "package missing run_server.sh"; }
     [ -f "${run_updater_src}" ] || { rm -rf "${work_dir}"; die "package missing run_updater.sh"; }
     [ -f "${power_mode_src}" ] || { rm -rf "${work_dir}"; die "package missing beamedge_power_mode.sh"; }
+    [ -f "${fpga_standby_src}" ] || { rm -rf "${work_dir}"; die "package missing beamedge_fpga_standby.sh"; }
     [ -f "${service_template_src}" ] || { rm -rf "${work_dir}"; die "package missing service unit template"; }
     [ -f "${updater_service_template_src}" ] || { rm -rf "${work_dir}"; die "package missing updater service unit template"; }
     [ -f "${xdma_src}" ] || { rm -rf "${work_dir}"; die "package missing xdma.ko"; }
@@ -792,11 +803,12 @@ apply_update()
         rm -rf "${work_dir}"
         die "package missing configs/hardware/fpga_config.json"
     fi
-    chmod 0755 "${work_dir}/beamedge/server" "${updater_src}" "${update_script_src}" "${update_helper_src}" "${run_script_src}" "${run_updater_src}" "${power_mode_src}"
+    chmod 0755 "${work_dir}/beamedge/server" "${updater_src}" "${update_script_src}" "${update_helper_src}" "${run_script_src}" "${run_updater_src}" "${power_mode_src}" "${fpga_standby_src}"
     if ! bash -n "${update_script_src}" ||
        ! bash -n "${run_script_src}" ||
        ! bash -n "${run_updater_src}" ||
        ! bash -n "${power_mode_src}" ||
+       ! bash -n "${fpga_standby_src}" ||
        ! "${update_helper_src}" --help >/dev/null 2>&1 ||
        ! "${updater_src}" --help >/dev/null 2>&1; then
         rm -rf "${work_dir}"
@@ -868,6 +880,11 @@ apply_update()
         cp -p "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_power_mode.sh" \
             "${backup_dir}/scripts/runtime/beamedge_power_mode.sh" || \
             { rm -rf "${work_dir}"; die "cannot back up beamedge_power_mode.sh"; }
+    fi
+    if [ -f "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_fpga_standby.sh" ]; then
+        cp -p "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_fpga_standby.sh" \
+            "${backup_dir}/scripts/runtime/beamedge_fpga_standby.sh" || \
+            { rm -rf "${work_dir}"; die "cannot back up beamedge_fpga_standby.sh"; }
     fi
     HAD_UPDATER_BINARY=0
     if [ -f "${BEAMEDGE_ROOT}/${UPDATER_BIN_NAME}" ]; then
@@ -1000,6 +1017,8 @@ apply_update()
                       "${BEAMEDGE_ROOT}/scripts/runtime/run_updater.sh" 0755 || \
        ! replace_file "${power_mode_src}" \
                       "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_power_mode.sh" 0755 || \
+       ! replace_file "${fpga_standby_src}" \
+                      "${BEAMEDGE_ROOT}/scripts/runtime/beamedge_fpga_standby.sh" 0755 || \
        ! replace_file "${xdma_src}" "${BEAMEDGE_ROOT}/xdma.ko" 0644 || \
        ! replace_dir "${fftw_dir_src}" "${BEAMEDGE_ROOT}/fftw3" || \
        ! replace_dir "${rknpu_dir_src}" "${BEAMEDGE_ROOT}/rknpu2"; then

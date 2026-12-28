@@ -28,10 +28,19 @@ echo "[host-tests] updater compile and --help"
 "${CXX}" -std=c++17 -O2 -DASIO_STANDALONE \
     -I"${ROOT_DIR}" -I"${ROOT_DIR}/core" -I"${ROOT_DIR}/3rdparty" \
     -I"${ROOT_DIR}/3rdparty/asio/include" -I"${ROOT_DIR}/3rdparty/nlohmann" \
-    server/update/updater_main.cpp server/update/update_manager.cpp \
-    server/update/update_server.cpp server/update/sha256.cpp server/net/frame.cpp \
+    server/update/updater_main.cpp server/update/fpga_standby_manager.cpp \
+    server/update/update_manager.cpp server/update/update_server.cpp \
+    server/update/sha256.cpp server/net/frame.cpp \
     -pthread -o "${TMP_DIR}/beamedge-updater"
 "${TMP_DIR}/beamedge-updater" --help >/dev/null
+
+echo "[host-tests] FPGA standby manager tests"
+"${CXX}" -std=c++17 -O2 -Wall -Wextra \
+    -I"${ROOT_DIR}" -I"${ROOT_DIR}/core" -I"${ROOT_DIR}/3rdparty" \
+    -I"${ROOT_DIR}/3rdparty/nlohmann" \
+    tests/fpga_standby_tests.cpp server/update/fpga_standby_manager.cpp \
+    -pthread -o "${TMP_DIR}/fpga_standby_tests"
+"${TMP_DIR}/fpga_standby_tests"
 
 echo "[host-tests] update-tool runtime tests"
 "${CXX}" -std=c++17 -O2 \
@@ -60,6 +69,8 @@ grep -q 'sensitivity' "${TMP_DIR}/merged.json"
 echo "[host-tests] board runtime script syntax"
 bash -n scripts/runtime/runtime/run_server.sh
 bash -n scripts/runtime/runtime/beamedge_power_mode.sh
+bash -n scripts/runtime/runtime/beamedge_fpga_standby.sh
 bash -n scripts/runtime/update/apply_update.sh
 bash scripts/runtime/runtime/beamedge_power_mode.sh --help >/dev/null
+bash scripts/runtime/runtime/beamedge_fpga_standby.sh --help >/dev/null
 echo "[host-tests] all host tests passed"

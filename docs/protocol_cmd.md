@@ -160,7 +160,7 @@ Update state:
 | `read_algorithm_parameters` | `{}` | read current algorithm parameters |
 | `enable_scan` | `{"points":"70","alt_min":"15.0"}` | configure and enable CBF scan frame push |
 | `disable_scan` | `{}` | disable scan frame push |
-| `set_power_mode` | `{"mode":"balanced"}` | select runtime power mode: `performance`, `balanced` or `low_power` |
+| `set_power_mode` | `{"mode":"balanced"}` | select running-mode performance profile: `performance`, `balanced` or `low_power` |
 | `get_status` | `{}` | running/scan/inference/power/update status |
 | `get_array_config` | `{}` | return the saved `array_config.json` as `params.array_config` |
 | `set_array_config` | `{"array_config":{...}}` | validate and persist `configs/array_config.json` |
@@ -248,7 +248,7 @@ Response `params`:
 | `scan_taper_sidelobe_level_db` | Chebyshev scan taper target sidelobe attenuation in dB |
 | `scan_weighting` | scan SPL frequency weighting: `"Z"` (unweighted), `"A"` or `"B"` |
 | `scan_enabled` | `"1"` when scan push is enabled, otherwise `"0"`; independent from `running` |
-| `power_mode` | active runtime power mode: `performance`, `balanced` or `low_power` |
+| `power_mode` | active running-mode performance profile: `performance`, `balanced` or `low_power` |
 | `power_cbuf_poll_hz` | effective CBUF/algorithm polling cap in Hz |
 | `power_scan_max_hz` | effective scan update rate cap in Hz |
 | `power_inference_max_hz` | effective inference trigger rate cap in Hz |
@@ -409,7 +409,7 @@ Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window map
 
 Response `params`: none.
 
-Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to the active power mode's scan rate (`performance` 60 Hz, `balanced` 30 Hz, `low_power` 10 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
+Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to the active running-mode scan rate (`performance` 60 Hz, `balanced` 30 Hz, `low_power` 10 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
 
 ##### `disable_scan`
 
@@ -430,9 +430,9 @@ Response `params`:
 
 | Field | Value | Description |
 | :--- | :--- | :--- |
-| `mode` | string | applied power mode |
+| `mode` | string | applied running-mode profile |
 
-Selects the runtime power profile controlling CBUF/algorithm polling, scan update limit and inference trigger limit. The change takes effect without restarting the server and resets to `performance` after a server restart. DMA descriptor polling remains at 3x the DMA package update rate in all modes to avoid dropped frames. When no control client is connected, the existing idle suspension and FPGA low-power state still apply. Errors: `3` missing or invalid mode.
+Selects the running-mode performance profile controlling CBUF/algorithm polling, scan update limit and inference trigger limit. These profiles only change worker rates while the FPGA remains powered and running; they are not standby mode (section 14). The change takes effect without restarting the server and resets to `performance` after a server restart. DMA descriptor polling remains at 3x the DMA package update rate in all profiles to avoid dropped frames. When no control client is connected, the existing idle suspension and FPGA low-power state still apply. Errors: `3` missing or invalid mode.
 
 #### 4.6.4 Persistent Configuration Commands
 
@@ -572,7 +572,7 @@ spl_dB = min_power_mdb / 1000
 - Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain`, with the frequency weighting selected by `enable_scan` (`Z` = unweighted, `A` or `B`); see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the full conversion formula and client-side conversion.
 - After restoring `spl_dB`, convert to linear as needed: `linear_power = 10^(spl_dB / 10)` for linear power / squared-pressure ratio, or `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`) for linear pressure amplitude. Do not apply `10^(raw / ...)` directly to the normalized `raw` values.
 - Frame header `sequence` increments for each scan frame.
-- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited by the active power mode's scan rate (at most `SCAN_MAX_RATE_HZ`, 60 Hz).
+- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited by the active running-mode scan rate (at most `SCAN_MAX_RATE_HZ`, 60 Hz).
 
 ## 7. INFERENCE_DATA
 
@@ -644,12 +644,12 @@ The mock server supports the core control commands and synthetic BF/scan data, d
 - The standalone `beamedge-updater` process listens on `0.0.0.0:<update-port>` (default `8081`, configured by `update-port` in `configs/server_config.json`), independently from the `server` process.
 - The listener requires `update-port > 0` and a non-empty `update-token`.
 - Update frames use the same 40-byte frame format as section 2. The maximum inbound frame payload on this port is the protocol maximum `8388608` bytes.
-- One connection is processed at a time: a single `CONTROL_REQUEST` for an update command, or an upload session beginning with `UPDATE_HELLO`.
-- Update control commands use the standard control envelope (section 4.1) on port `8081`; `CONTROL_RESPONSE` echoes the request `request_id`. Port `8080` does not handle server update commands.
+- One connection is processed at a time: a single `CONTROL_REQUEST` for an update or FPGA standby command, or an upload session beginning with `UPDATE_HELLO`.
+- Update and FPGA standby control commands use the standard control envelope (section 4.1) on port `8081`; `CONTROL_RESPONSE` echoes the request `request_id`. Port `8080` does not handle server update or FPGA standby control commands. FPGA standby commands are documented in section 14.
 
 ### 11.2 Messages
 
-Update control commands on port `8081`:
+Update control commands on port `8081` (the same listener also accepts the FPGA standby commands documented in section 14):
 
 | Command | params | Response params |
 | :--- | :--- | :--- |
@@ -714,7 +714,7 @@ bash ./scripts/update/apply_update.sh --verify \
 Verification checks:
 
 - SHA-256 of the received tarball matches the `sha256` from `UPDATE_HELLO`.
-- Every archive entry is under `beamedge/`, contains no `..` path escape, and includes `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/runtime/beamedge_power_mode.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and `beamedge/rknpu2/`.
+- Every archive entry is under `beamedge/`, contains no `..` path escape, and includes `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/runtime/beamedge_power_mode.sh`, `beamedge/scripts/runtime/beamedge_fpga_standby.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and `beamedge/rknpu2/`.
 - `beamedge/version.json` is valid JSON with a parseable `version`, `arch` equal to `aarch64`, and `kernel_vermagic`.
 - `kernel_vermagic` matches the installed value when known (installed `version.json`, or extracted from installed `xdma.ko`).
 - Only `configs/hardware/fpga_config.json` is compared with the installed file. Both files are parsed as JSON and compared by key/value semantics; whitespace, newlines, indentation, formatting and object key order are ignored. The file is the only hardware-linked config; all other config files are not checked and are not replaced, except that `configs/array_config.json` is partially updated during apply: the package `beam_forming_array.format` and `beam_forming_array.info` sections are replaced while the installed `beam_forming_array.array` geometry is preserved. The package array config must contain valid `beam_forming_array.format`, `info` and `array` sections, and an installed array config (when present) must contain `beam_forming_array.array`. A missing, invalid or different `fpga_config.json` rejects both upgrades and downgrades unless `update_prepare` was called with `force`; in force mode the package config is validated as JSON and is installed during apply.
@@ -723,7 +723,7 @@ On success the updater process launches the independent apply helper (`beamedge/
 
 - Re-verifies the package and holds `.update/lock`, including validating the new updater binary (`--help`) and both service templates.
 - Uses systemd mode when either `beamedge-server.service` or `beamedge-updater.service` is active; otherwise uses manual mode with `/run/beamedge.pid` and `/run/beamedge-updater.pid` and restarts via `scripts/runtime/run_server.sh` / `scripts/runtime/run_updater.sh`.
-- Backs up the current `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), runtime scripts (`run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`), `xdma.ko`, `fftw3/`, `rknpu2/`, and changed service units (and `configs/hardware/fpga_config.json` in force mode) into `.update/backup-<timestamp>-<from_version>.bak/`.
+- Backs up the current `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), runtime scripts (`run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`), `xdma.ko`, `fftw3/`, `rknpu2/`, and changed service units (and `configs/hardware/fpga_config.json` in force mode) into `.update/backup-<timestamp>-<from_version>.bak/`.
 - Stops server and updater, atomically replaces both binaries, scripts, runtime files, configs and service units, runs `systemctl daemon-reload`, enables the updater service, then starts updater and server.
 - Waits up to 30 seconds for both services/PIDs alive and both control and update ports accepting TCP connections, then requires both main PIDs to remain unchanged and healthy for a stability window (default 5 seconds, `BEAMEDGE_HEALTH_STABILITY_SECONDS`). This catches binaries that start and listen before crashing.
 - In force mode, if the Xilinx PCIe device is not enumerated, attempts `/sys/bus/pci/rescan` before starting the server. If PCIe cannot be enumerated or the health check fails, records the forced update as applied and reboots when `beamedge-server.service` is enabled; the updated services start after reboot.
@@ -830,6 +830,44 @@ The uploaded model takes effect after the server restarts (`restart_required` is
 - `length` must be a power of two within `[fir_min_length, fir_max_length]`; with the default hardware the valid values are `16, 32, 64, 128, 256, 512`. The same validation is enforced when the server loads `fir_config.json` at startup.
 - On success the server updates only `length`, preserves the other fields, atomically writes `configs/fir_config.json`, does not restart the beamformer, and returns `length` plus `"effective":"next_start"`.
 - Invalid values return error `3`.
+
+## 14. FPGA Standby Mode (port 8081)
+
+Standby mode is distinct from the running modes selected by `set_power_mode` on port `8080`: `performance`, `balanced` and `low_power` only change running-worker performance and keep the FPGA powered and running. Standby mode powers off the FPGA/sampling board.
+
+The FPGA power rail is controlled by GPIO0_A5, exposed by the device tree as `/sys/class/leds/fpga-power/brightness` (`0` powers off; a non-zero brightness powers on). Because `beamedge-server` owns `/dev/xdma*` and must be stopped before power is removed, standby control is served by the always-on `beamedge-updater` listener on port `8081` instead of the control port `8080`. Frames and the control request/response envelope are the same as sections 2 and 4.1.
+
+### 14.1 Commands
+
+| Command | params | Response params |
+| :--- | :--- | :--- |
+| `get_standby_status` | `{}` | status fields below (no token required) |
+| `enter_standby` | `{"token":"<update-token>"}` | status fields below |
+| `exit_standby` | `{"token":"<update-token>"}` | status fields below |
+| `restart_fpga` | `{"token":"<update-token>"}` | status fields below |
+
+Status fields (all values are decimal/string JSON values, following section 4.2):
+
+| Field | Description |
+| :--- | :--- |
+| `state` | `running`, `standby`, `entering_standby`, `exiting_standby`, `restarting_fpga` or `error` |
+| `gpio` | live `fpga-power/brightness` state: `1` (powered/running), `0` (standby) or `unknown` |
+| `min_interval_sec` | configured minimum interval between standby entries; never below `60` |
+| `next_standby_allowed_in_sec` | seconds until another `enter_standby` or `restart_fpga` may start; `0` when allowed |
+| `last_error` | last transition failure detail, or an empty string |
+| `updated_at` | UTC ISO timestamp of the last state change |
+
+### 14.2 Behavior
+
+- `enter_standby` is a controlled sequence: stop `beamedge-server`, unload `xdma`, remove the Xilinx PCIe endpoint from `/sys/bus/pci/devices`, then drive the fpga-power GPIO low. The updater process keeps listening on port `8081`.
+- `exit_standby` drives the GPIO high, waits for FPGA power-up/configuration, rescans PCIe to re-enumerate the endpoint and assign BARs, starts `beamedge-server` (which reloads `xdma`), and waits for `/dev/xdma0_user` and port `8080` to be ready.
+- `restart_fpga` runs the `enter_standby` sequence followed by the `exit_standby` sequence.
+- Transitions run asynchronously on the updater. A command returns immediately with `state` set to `entering_standby`, `exiting_standby` or `restarting_fpga`; clients poll `get_standby_status` until `state` becomes `running`, `standby` or `error`.
+- `exit_standby` while already `running` and `enter_standby` while already `standby` return `ok:true` without starting a transition.
+- While a transition is in progress, another standby command returns error `5` (BUSY). A missing or wrong token returns error `7` (UNAUTHORIZED). Standby commands are rejected with error `8` (UPDATING) while a server update is active, and `update_prepare` is rejected with error `5` while a standby transition is in progress.
+- The minimum interval between standby entries (`enter_standby` or the standby-entry phase of `restart_fpga`) is `60` seconds and can be configured with `standby-min-interval-sec` in `configs/server_config.json`; configured values below `60` are raised to `60`. A standby entry within the cooldown returns error `5` with the status fields plus `retry_after_sec`. `exit_standby` may be called immediately after `enter_standby` to return to running mode; the next `enter_standby`/`restart_fpga` still observes the interval measured from the previous standby entry completion.
+- Runtime standby control requires the board to have booted with FPGA power available (device-tree `fpga-power` default on and the PCIe host enumerated). It does not recover a boot-time `rk-pcie` host initialization failure; that still requires a board reboot.
+- The low-level sequence is also available on the board shell as `sudo bash scripts/runtime/beamedge_fpga_standby.sh enter|exit|status`; the 60-second cooldown is enforced by the updater protocol manager.
 
 ---
 

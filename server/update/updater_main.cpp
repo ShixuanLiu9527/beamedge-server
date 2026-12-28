@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <fstream>
@@ -10,6 +12,7 @@
 #include "spdlog/spdlog.h"
 #include "spdlog/sinks/stdout_color_sinks.h"
 #include "3rdparty/nlohmann/json.hpp"
+#include "server/update/fpga_standby_manager.h"
 #include "server/update/update_manager.h"
 #include "server/update/update_server.h"
 
@@ -67,6 +70,7 @@ namespace
                     uint16_t *port,
                     std::string *token,
                     std::string *version,
+                    int64_t *standby_min_interval_ms,
                     std::string *error)
     {
         nlohmann::json server_config;
@@ -105,6 +109,35 @@ namespace
                 *error = "empty update-token in server_config.json";
             return false;
         }
+        int64_t min_interval_ms = beamedge::update::FpgaStandbyManager::MIN_INTERVAL_MS;
+        if (server_config.contains("standby-min-interval-sec"))
+        {
+            std::string interval_text;
+            if (!ReadStringOrUInt(server_config, "standby-min-interval-sec", &interval_text))
+            {
+                if (error)
+                    *error = "invalid standby-min-interval-sec in server_config.json";
+                return false;
+            }
+            try
+            {
+                size_t parsed = 0;
+                const unsigned long long seconds = std::stoull(interval_text, &parsed);
+                if (parsed != interval_text.size() || seconds == 0 || seconds > 86400ULL)
+                    throw std::out_of_range("interval");
+                const int64_t minimum_seconds = beamedge::update::FpgaStandbyManager::MIN_INTERVAL_MS / 1000;
+                min_interval_ms = std::max<int64_t>(
+                    static_cast<int64_t>(seconds) * 1000LL,
+                    minimum_seconds * 1000LL);
+            }
+            catch (...)
+            {
+                if (error)
+                    *error = "invalid standby-min-interval-sec: " + interval_text;
+                return false;
+            }
+        }
+        *standby_min_interval_ms = min_interval_ms;
         *version = "unknown";
         nlohmann::json version_json;
         std::string version_error;
@@ -160,8 +193,9 @@ int main(int argc, char *argv[])
         uint16_t port = 0;
         std::string token;
         std::string version;
+        int64_t standby_min_interval_ms = beamedge::update::FpgaStandbyManager::MIN_INTERVAL_MS;
         std::string error;
-        if (!ReadConfig(root, &port, &token, &version, &error))
+        if (!ReadConfig(root, &port, &token, &version, &standby_min_interval_ms, &error))
         {
             std::cerr << "[updater] " << error << std::endl;
             return 1;
@@ -170,15 +204,21 @@ int main(int argc, char *argv[])
         logger->set_level(spdlog::level::info);
         logger->set_pattern("[%Y-%-m-%-dT%H:%M:%S.%e%z] [%l] %v");
 
+        auto standby_manager = std::make_shared<beamedge::update::FpgaStandbyManager>(root, standby_min_interval_ms);
+        if (!standby_manager->Start(&error))
+        {
+            std::cerr << "[updater] fpga standby manager start failed: " << error << std::endl;
+            return 1;
+        }
         auto manager = std::make_shared<beamedge::update::UpdateManager>(root, token, port, version);
-        beamedge::update::UpdateServer server(port, manager, logger);
+        beamedge::update::UpdateServer server(port, manager, standby_manager, logger);
         if (!server.Start(&error))
         {
             std::cerr << "[updater] update server start failed: " << error << std::endl;
             return 1;
         }
         WritePidFile();
-        std::cout << "[updater] listening on port " << port << std::endl;
+        std::cout << "[updater] listening on port " << port << " (updates + FPGA standby control)" << std::endl;
 
         asio::io_context signal_io;
         asio::signal_set signals(signal_io, SIGINT, SIGTERM);
@@ -188,6 +228,7 @@ int main(int argc, char *argv[])
                                signal_io.stop(); });
         signal_io.run();
         server.Stop();
+        standby_manager->Stop();
         RemovePidFile();
         return 0;
     }

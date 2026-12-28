@@ -30,7 +30,8 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **扫描模式** - 基于频谱快照的 CBF 功率图计算与归一化扫描帧限速发布.
 - **故障检测与识别** - 特征提取, RKNN NPU 推理与后处理.
 - **网络服务** - 单 TCP 端口, JSON 控制消息与二进制数据流(波束形成结果, 扫描图, 推理 tensor); 有界队列与丢弃策略保护实时路径.
-- **运行期功耗模式** - `set_power_mode` 可选择 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询、扫描更新和推理触发频率; 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
+- **运行模式** - `set_power_mode` 选择运行模式性能档位 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询、扫描更新和推理触发频率; 这些档位保持 FPGA 供电运行, 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
+- **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 两次进入待机最小间隔为 60 秒.
 - **调试工具** - `fpga_tool` 寄存器/内存访问工具, 以及可在主机上独立构建的 mock server 和网络测试.
 
 ## 架构
@@ -161,7 +162,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置; 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` 临时恢复可选服务, 使用 `status` 查看状态.
+`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置; 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` 临时恢复可选服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
 
 `scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 包含分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
 
@@ -170,7 +171,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 | 文件 | 说明 |
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA 总线地址, DMA 与寄存器布局 |
-| `server_config.json` | TCP 端口, 最大负载, 队列长度, 升级端口与升级 token |
+| `server_config.json` | TCP 端口, 最大负载, 队列长度, 升级端口, 升级 token 与 FPGA 断电间隔 |
 | `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长与模型路径 |
@@ -179,7 +180,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 
 ## 网络协议
 
-服务器使用帧式 TCP 协议: 默认 `8080` 端口提供 JSON 控制命令与波束形成/扫描/推理二进制数据流, 默认 `8081` 端口提供带 SHA-256 校验的服务器升级协议. 完整命令集, 错误码, 负载格式以及服务器升级/模型更新流程见 [协议](protocol_cmd_cn.md).
+服务器使用帧式 TCP 协议: 默认 `8080` 端口提供 JSON 控制命令与波束形成/扫描/推理二进制数据流, 默认 `8081` 端口提供带 SHA-256 校验的服务器升级协议与 FPGA 待机控制协议. 完整命令集, 错误码, 负载格式以及服务器升级/模型更新/FPGA 待机控制流程见 [协议](protocol_cmd_cn.md).
 
 ## FPGA 调试工具
 

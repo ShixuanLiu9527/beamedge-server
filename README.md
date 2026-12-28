@@ -31,7 +31,8 @@ Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
 - **Beamforming simulation** - an offline Python model of the covariance, weight, pre-delay/FIR and scan chain with reference figures ([bf-sim](tools/bf-sim/README.md)).
 - **Fault detection and recognition** - feature extraction, RKNN NPU inference and post-processing.
 - **Network service** - single TCP port with framed JSON control messages and binary data streams for beamforming results, scan maps and inference tensors; bounded queues and drop policies protect the real-time path.
-- **Runtime power modes** - `set_power_mode` selects `performance`, `balanced` or `low_power` to adjust active CBUF polling, scan-update and inference-trigger rates without restarting; without a client the acquisition/DSP workers and FPGA IPs suspend automatically.
+- **Running modes** - `set_power_mode` selects the running-mode performance profile `performance`, `balanced` or `low_power` to adjust active CBUF polling, scan-update and inference-trigger rates without restarting; these profiles keep the FPGA powered and running, and without a client the acquisition/DSP workers and FPGA IPs suspend automatically.
+- **FPGA standby mode** - the always-on updater on port `8081` exposes `get_standby_status`, `enter_standby`, `exit_standby` and `restart_fpga` to safely power off the FPGA/sampling board through the `fpga-power` GPIO, re-enumerate PCIe, reload `xdma` and restart the server on exit; consecutive standby entries are separated by at least 60 seconds.
 - **Debugging tools** - `fpga_tool` for register/memory access, plus a host-buildable mock server and network test suite.
 
 ## Architecture
@@ -129,7 +130,7 @@ sudo bash ./scripts/setup/setup_all.sh         # one-key: static IP + DHCP + boo
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` writes the runtime directory to `<repo>/beamedge/` (git-ignored) and packages the server, `version.json`, `xdma.ko`, FFTW/RKNN libraries, configs and `scripts/` into it. The model path is configured in `configs/rknn_config.json`. `scripts/runtime/run_server.sh` loads `xdma.ko`, sets `LD_LIBRARY_PATH`, and passes the seven configuration files to the server; it also applies the low-power service profile through `scripts/runtime/beamedge_power_mode.sh`. Developers can temporarily restore optional services after login with `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` and inspect state with the `status` mode.
+`create_run_dir.sh` writes the runtime directory to `<repo>/beamedge/` (git-ignored) and packages the server, `version.json`, `xdma.ko`, FFTW/RKNN libraries, configs and `scripts/` into it. The model path is configured in `configs/rknn_config.json`. `scripts/runtime/run_server.sh` loads `xdma.ko`, sets `LD_LIBRARY_PATH`, and passes the seven configuration files to the server; it also applies the low-power service profile through `scripts/runtime/beamedge_power_mode.sh`. Developers can temporarily restore optional services after login with `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` and inspect state with the `status` mode. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` provides the low-level FPGA standby/rescan/restart sequence used by the updater.
 
 `scripts/setup/setup_all.sh` performs plug-and-play board provisioning (static IP + dnsmasq DHCP + boot services); `build/scripts/` also contains the categorized board scripts for manual use. Board scripts are grouped under `beamedge/scripts/{runtime,setup,debug,update}/`.
 
@@ -138,7 +139,7 @@ The runtime configuration files are:
 | File | Purpose |
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA bus addresses, DMA and register layout |
-| `server_config.json` | TCP port, payload limit, queue depths, update port and update token |
+| `server_config.json` | TCP port, payload limit, queue depths, update port, update token and standby-entry interval |
 | `array_config.json` | Microphone array geometry, ADC channel assignment, ribbon mirror flag and SPL calibration |
 | `fir_config.json` | FIR filter parameters (power-of-two `length` configurable via `set_fir_config`) |
 | `rknn_config.json` | Inference frequency range, frame time and model path |
@@ -147,7 +148,7 @@ The runtime configuration files are:
 
 ## Network Protocol
 
-The server uses a framed TCP protocol: JSON control commands and binary data streams on port `8080` (default), plus an update protocol on port `8081` (default) with SHA-256 verification. See [Protocol](docs/protocol_cmd.md) for the complete command set, error codes, payload layouts and the server update/model update flows.
+The server uses a framed TCP protocol: JSON control commands and binary data streams on port `8080` (default), plus an update and FPGA standby control protocol on port `8081` (default) with SHA-256 verification. See [Protocol](docs/protocol_cmd.md) for the complete command set, error codes, payload layouts and the server update/model update/FPGA standby flows.
 
 ## FPGA Debug Tool
 

@@ -25,6 +25,7 @@ scripts/
 │   ├── runtime/run_server.sh
 │   ├── runtime/run_updater.sh
 │   ├── runtime/beamedge_power_mode.sh
+│   ├── runtime/beamedge_fpga_standby.sh
 │   ├── setup/
 │   │   ├── setup_all.sh
 │   │   ├── net_config.sh

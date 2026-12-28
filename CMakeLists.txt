@@ -105,6 +105,7 @@ endif()
 # independent from the beamforming server process.
 add_executable(beamedge_updater
     server/update/updater_main.cpp
+    server/update/fpga_standby_manager.cpp
     server/update/update_manager.cpp
     server/update/update_server.cpp
     server/update/sha256.cpp)
@@ -141,7 +142,7 @@ endif()
 file(GLOB_RECURSE SERVER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/server/*.cpp")
 list(FILTER SERVER_SRC EXCLUDE REGEX "/net/")
 list(FILTER SERVER_SRC EXCLUDE REGEX "/test/")
-list(FILTER SERVER_SRC EXCLUDE REGEX "/update/(updater_main|update_manager|update_server)[.]cpp$")
+list(FILTER SERVER_SRC EXCLUDE REGEX "/update/(updater_main|fpga_standby_manager|update_manager|update_server)[.]cpp$")
 
 add_executable(server main.cpp ${SERVER_SRC})
 target_link_libraries(server PRIVATE beamedge_core beamedge_net)
