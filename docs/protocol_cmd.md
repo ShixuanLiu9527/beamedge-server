@@ -281,7 +281,7 @@ Response `params`:
 
 Each `channels.<name>` entry contains `mean` and `std` in volts as decimal strings, `bad` (`"1"` or `"0"`) and `reason` (comma-separated values from `mean`, `std_low`, `std_high`, `std_zero`; empty when good).
 
-The check runs once serially at server startup before worker threads start. It samples `MIC_HEALTH_CBUF_BLOCKS` (5) consecutive non-overlapping CBUF blocks, computes each channel's mean and population standard deviation, and applies cross-channel robust checks: std must stay within `0.25x` to `4x` the 16-channel median std; mean deviation from the median mean must exceed neither `0.2 V` nor `4 * 1.4826 * MAD` to be considered normal. Thresholds are defined in `core/config.h`. Results are kept in memory; `get_mic_health` returns the full result and `get_status` reports the summary fields. Errors: none normally.
+The check runs once serially at server startup before worker threads start. It samples `MIC_HEALTH_CBUF_BLOCKS` (5) consecutive non-overlapping CBUF blocks, computes each channel's mean and population standard deviation, and applies cross-channel robust checks: std must stay within `0.25x` to `4x` the 16-channel median std; mean deviation from the median mean must exceed neither `0.2 V` nor `4 * 1.4826 * MAD` to be considered normal. Thresholds are defined in `core/config.h`. Results are kept in memory and written atomically to `./logs/mic_health.json` with the same fields plus `fs` and `updated_at`; `get_mic_health` returns the full result and `get_status` reports the summary fields. Errors: none normally.
 
 #### 4.6.2 Beamformer Control Commands
 

@@ -90,6 +90,7 @@
 #define MIC_HEALTH_STD_EPSILON_V 1e-12       /* Zero-noise threshold in volts */
 #define MIC_HEALTH_BLOCK_MIN_TIMEOUT_MS 1000 /* Minimum wait time per CBUF block in milliseconds */
 #define MIC_HEALTH_BLOCK_MAX_TIMEOUT_MS 3000 /* Maximum wait time per CBUF block in milliseconds */
+#define MIC_HEALTH_OUTPUT_PATH "./logs/mic_health.json" /* Startup microphone health JSON output path */
 /**
  * @}
  */
