@@ -79,8 +79,27 @@ jobs:
             --jq '.id')"
           echo "id=${check_id}" >> "${GITHUB_OUTPUT}"
 
+      - name: Detect docs-only change
+        id: docs
+        if: ${{ !inputs.skip_all }}
+        run: |
+          set -euo pipefail
+          docs_only="${{ inputs.docs_only }}"
+          if [ "${docs_only}" != "true" ]; then
+            git fetch --no-tags origin main
+            changed="$(git diff --name-only --no-renames origin/main...HEAD)"
+            if [ -n "${changed}" ]; then
+              non_docs="$(printf '%s\n' "${changed}" | grep -vE '^(docs/|VERSION$|.*\.md$)' || true)"
+              if [ -z "${non_docs}" ]; then
+                docs_only=true
+              fi
+            fi
+          fi
+          echo "docs_only=${docs_only}" >> "${GITHUB_OUTPUT}"
+          echo "Effective docs_only=${docs_only}: Markdown docs/, *.md and VERSION changes skip build and tests."
+
       - name: Verify docs-only change
-        if: ${{ inputs.docs_only && !inputs.skip_all }}
+        if: ${{ !inputs.skip_all && steps.docs.outputs.docs_only == 'true' }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
@@ -89,39 +108,39 @@ jobs:
             echo "No changes against origin/main."
             exit 0
           fi
-          non_docs="$(printf '%s\n' "${changed}" | grep -vE '^(docs/|VERSION$)' || true)"
+          non_docs="$(printf '%s\n' "${changed}" | grep -vE '^(docs/|VERSION$|.*\.md$)' || true)"
           if [ -n "${non_docs}" ]; then
-            echo "ERROR: docs_only was requested, but these non-docs/VERSION files changed:" >&2
+            echo "ERROR: docs_only was requested, but these non-docs/Markdown/VERSION files changed:" >&2
             printf '%s\n' "${non_docs}" >&2
             exit 1
           fi
-          echo "Only docs/ and VERSION files changed:"
+          echo "Only docs/, *.md and VERSION files changed:"
           printf '%s\n' "${changed}"
 
       - name: Install aarch64 cross toolchain
-        if: ${{ !inputs.docs_only && !inputs.skip_all }}
+        if: ${{ !inputs.skip_all && steps.docs.outputs.docs_only != 'true' }}
         uses: ./.github/actions/install-aarch64-toolchain
 
       - name: Run host runtime smoke tests
-        if: ${{ !inputs.docs_only && !inputs.skip_all && !inputs.skip_test }}
+        if: ${{ !inputs.skip_all && !inputs.skip_test && steps.docs.outputs.docs_only != 'true' }}
         run: bash scripts/test/run_host_tests.sh
 
       - name: Build
-        if: ${{ !inputs.docs_only && !inputs.skip_all && !inputs.package }}
+        if: ${{ !inputs.skip_all && !inputs.package && steps.docs.outputs.docs_only != 'true' }}
         env:
           # GCC 8 keeps std::filesystem in the separate libstdc++fs library.
           BEAMEDGE_CXX_STANDARD_LIBRARIES: "-lstdc++fs"
         run: bash scripts/package_release.sh --build-only
 
       - name: Build and package
-        if: ${{ !inputs.docs_only && !inputs.skip_all && inputs.package }}
+        if: ${{ !inputs.skip_all && inputs.package && steps.docs.outputs.docs_only != 'true' }}
         env:
           # GCC 8 keeps std::filesystem in the separate libstdc++fs library.
           BEAMEDGE_CXX_STANDARD_LIBRARIES: "-lstdc++fs"
         run: bash scripts/package_release.sh
 
       - name: Upload pre-checkin package
-        if: ${{ !inputs.docs_only && !inputs.skip_all && inputs.package }}
+        if: ${{ !inputs.skip_all && inputs.package && steps.docs.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@v6
         with:
           name: beamedge-server-precheck
