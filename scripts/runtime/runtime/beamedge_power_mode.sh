@@ -3,14 +3,14 @@
 #
 # Usage:
 #   beamedge_power_mode.sh low
-#   beamedge_power_mode.sh developer [all|lightdm|getty|bluetooth|wifi|cups|avahi|modemmanager|rpcbind|nfs|triggerhappy|kerneloops|vsftpd ...]
+#   beamedge_power_mode.sh developer [all|lightdm|getty|bluetooth|wifi|ssh|ntp|cron|syslog|unattended|snapd|accounts|usb|misc|timers|...]
 #   beamedge_power_mode.sh status
 #
 # low:
-#   Stop, disable and mask optional desktop/wireless/printing services, block
-#   WiFi/Bluetooth radios, unload the WiFi/Bluetooth modules and unbind the
-#   unused HDMI controller (serial-console board). Invoked automatically before
-#   the server starts.
+#   Stop, disable and mask every system service/socket/timer not required by
+#   the server, block WiFi/Bluetooth radios, unload the WiFi/Bluetooth modules
+#   and unbind the unused HDMI controller (serial-console board). Invoked
+#   automatically before the server starts.
 # developer:
 #   Temporarily load the WiFi/Bluetooth modules, unmask and start selected
 #   optional services and unblock radios. Low-power mode is restored on the
@@ -26,6 +26,10 @@ SERVICES=(
     bluetooth.service
     blueman-mechanism.service
     wpa_supplicant.service
+    wifibt.service
+    rkaiq_3A.service
+    async.service
+    screan-sleep.service
     cups.service
     cups-browsed.service
     avahi-daemon.service
@@ -35,6 +39,24 @@ SERVICES=(
     triggerhappy.service
     kerneloops.service
     vsftpd.service
+    ssh.service
+    accounts-daemon.service
+    polkit.service
+    networkd-dispatcher.service
+    cron.service
+    ntp.service
+    rsyslog.service
+    unattended-upgrades.service
+    snapd.service
+    snapd.seeded.service
+    snapd.autoimport.service
+    snapd.core-fixup.service
+    snapd.recovery-chooser-trigger.service
+    snapd.system-shutdown.service
+    snapd.apparmor.service
+    udisks2.service
+    switcheroo-control.service
+    usbdevice.service
 )
 
 SOCKETS=(
@@ -42,23 +64,31 @@ SOCKETS=(
     avahi-daemon.socket
     rpcbind.socket
     triggerhappy.socket
+    apport-forward.socket
+    snapd.socket
+    acpid.socket
+    syslog.socket
 )
 
-MASK_UNITS=(
-    bluetooth.service
-    blueman-mechanism.service
-    wpa_supplicant.service
-    cups.service
-    cups-browsed.service
-    cups.socket
-    avahi-daemon.service
-    avahi-daemon.socket
-    ModemManager.service
-    rpcbind.service
-    rpcbind.socket
-    nfs-blkmap.service
-    triggerhappy.service
-    triggerhappy.socket
+TIMERS=(
+    anacron.timer
+    motd-news.timer
+    man-db.timer
+    fwupd-refresh.timer
+    apt-daily.timer
+    apt-daily-upgrade.timer
+    snapd.snap-repair.timer
+    ua-timer.timer
+)
+
+MAINT_SERVICES=(
+    apt-daily.service
+    apt-daily-upgrade.service
+    motd-news.service
+    man-db.service
+    fwupd-refresh.service
+    ua-timer.service
+    snapd.snap-repair.service
 )
 
 MODULE_DIR="${BEAMEDGE_MODULE_DIR:-/usr/local/modules/rk3568}"
@@ -75,7 +105,8 @@ Modes:
 
 Developer targets (default: all):
   all, lightdm, getty, bluetooth, wifi, cups, avahi,
-  modemmanager, rpcbind, nfs, triggerhappy, kerneloops, vsftpd
+  modemmanager, rpcbind, nfs, triggerhappy, kerneloops, vsftpd,
+  ssh, ntp, cron, syslog, unattended, snapd, accounts, usb, misc, timers
 EOF
 }
 
@@ -84,15 +115,6 @@ unit_known()
     local state
     state="$(systemctl show -p LoadState --value "$1" 2>/dev/null || true)"
     [[ -n "${state}" && "${state}" != "not-found" ]]
-}
-
-is_masked_unit()
-{
-    local unit="$1" masked
-    for masked in "${MASK_UNITS[@]}"; do
-        [[ "${unit}" == "${masked}" ]] && return 0
-    done
-    return 1
 }
 
 block_radios()
@@ -167,7 +189,7 @@ apply_low()
     local output default_target
 
     output="$( { systemctl show -p Id -p LoadState -p ActiveState -p UnitFileState \
-        "${SOCKETS[@]}" "${SERVICES[@]}" 2>/dev/null || true; printf '\n'; } )"
+        "${SOCKETS[@]}" "${SERVICES[@]}" "${TIMERS[@]}" "${MAINT_SERVICES[@]}" 2>/dev/null || true; printf '\n'; } )"
     while IFS= read -r line || [ -n "${line}" ]; do
         case "${line}" in
             Id=*) id="${line#Id=}" ;;
@@ -190,9 +212,7 @@ apply_low()
                                 disable_units+=("${id}")
                                 ;;
                         esac
-                        if is_masked_unit "${id}"; then
-                            mask_units+=("${id}")
-                        fi
+                        mask_units+=("${id}")
                     fi
                 fi
                 id=""
@@ -204,7 +224,9 @@ apply_low()
     done <<< "${output}"
 
     if [ "${#stop_units[@]}" -gt 0 ]; then
-        systemctl stop "${stop_units[@]}" >/dev/null 2>&1 || true
+        # Do not block server startup on slow stops (for example apt/unattended
+        # upgrades); queue the stops and immediately block unit activation.
+        systemctl stop --no-block "${stop_units[@]}" >/dev/null 2>&1 || true
     fi
     if [ "${#disable_units[@]}" -gt 0 ]; then
         systemctl disable "${disable_units[@]}" >/dev/null 2>&1 || true
@@ -233,13 +255,19 @@ apply_low()
 start_units()
 {
     local unit
+    local -a known=()
     for unit in "$@"; do
         if unit_known "${unit}"; then
-            systemctl unmask "${unit}" >/dev/null 2>&1 || true
-            systemctl start "${unit}" >/dev/null 2>&1 || \
-                echo "[power] warning: failed to start ${unit}" >&2
+            known+=("${unit}")
         fi
     done
+    if [ "${#known[@]}" -eq 0 ]; then
+        return 0
+    fi
+    systemctl unmask "${known[@]}" >/dev/null 2>&1 || true
+    if ! systemctl start "${known[@]}" >/dev/null 2>&1; then
+        echo "[power] warning: some services failed to start: ${known[*]}" >&2
+    fi
 }
 
 normalize_target()
@@ -267,7 +295,7 @@ apply_developer()
                 all)
                     dev_all=1
                     ;;
-                lightdm|getty|bluetooth|wifi|cups|avahi|modemmanager|rpcbind|nfs|triggerhappy|kerneloops|vsftpd)
+                lightdm|getty|bluetooth|wifi|cups|avahi|modemmanager|rpcbind|nfs|triggerhappy|kerneloops|vsftpd|ssh|ntp|cron|syslog|unattended|snapd|accounts|usb|misc|timers)
                     targets+=("${target}")
                     ;;
                 *)
@@ -337,6 +365,36 @@ apply_developer()
     if want vsftpd; then
         start_units vsftpd.service
     fi
+    if want ssh; then
+        start_units ssh.service
+    fi
+    if want ntp; then
+        start_units ntp.service
+    fi
+    if want cron; then
+        start_units cron.service
+    fi
+    if want syslog; then
+        start_units rsyslog.service
+    fi
+    if want unattended; then
+        start_units unattended-upgrades.service
+    fi
+    if want snapd; then
+        start_units snapd.service snapd.socket snapd.seeded.service snapd.autoimport.service snapd.apparmor.service
+    fi
+    if want accounts; then
+        start_units accounts-daemon.service polkit.service
+    fi
+    if want usb; then
+        start_units usbdevice.service
+    fi
+    if want misc; then
+        start_units networkd-dispatcher.service udisks2.service switcheroo-control.service rkaiq_3A.service async.service screan-sleep.service apport-forward.socket acpid.socket
+    fi
+    if want timers; then
+        start_units "${TIMERS[@]}" "${MAINT_SERVICES[@]}"
+    fi
     echo "[power] developer mode enabled (temporary until next boot or server start)."
     return 0
 }
@@ -345,7 +403,7 @@ show_status()
 {
     local unit active enabled
     echo "[power] service status:"
-    for unit in "${SOCKETS[@]}" "${SERVICES[@]}"; do
+    for unit in "${SOCKETS[@]}" "${SERVICES[@]}" "${TIMERS[@]}" "${MAINT_SERVICES[@]}"; do
         if unit_known "${unit}"; then
             active="$(systemctl is-active "${unit}" 2>/dev/null || true)"
             enabled="$(systemctl is-enabled "${unit}" 2>/dev/null || true)"

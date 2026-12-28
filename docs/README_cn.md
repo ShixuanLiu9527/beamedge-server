@@ -162,7 +162,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置; 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` 临时恢复可选服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
+`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置: `low` 会停止、禁用并 mask 所有与 server 无关的服务 (桌面, 无线, 打印, SSH, cron, syslog, NTP, snapd, unattended/apt 定时器等), 卸载 WiFi/蓝牙模块并关闭 HDMI. 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer [target...]` 临时加载 WiFi/蓝牙模块并恢复选定服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
 
 `scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 包含分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
 
