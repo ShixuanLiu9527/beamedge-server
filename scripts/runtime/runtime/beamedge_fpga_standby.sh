@@ -34,6 +34,8 @@ SERVER_PORT="${BEAMEDGE_SERVER_PORT:-8080}"
 ON_DELAY_SEC="${BEAMEDGE_FPGA_POWER_ON_DELAY_SEC:-1}"
 PCI_WAIT_SEC="${BEAMEDGE_FPGA_PCI_WAIT_SEC:-20}"
 START_WAIT_SEC="${BEAMEDGE_FPGA_SERVER_WAIT_SEC:-30}"
+SOC_STATE_FILE="${BEAMEDGE_SOC_STATE_FILE:-/run/beamedge-soc-standby.state}"
+CPU_CPUFREQ_DIR="${BEAMEDGE_CPU_CPUFREQ_DIR:-/sys/devices/system/cpu/cpufreq/policy0}"
 ACTION="${1:-}"
 
 usage()
@@ -249,6 +251,122 @@ start_server()
     return 1
 }
 
+enter_soc_low_power()
+{
+    local cpu_gov dmc_gov npu_gov npu_bound=0 tmp
+    if [ ! -f "${SOC_STATE_FILE}" ]; then
+        cpu_gov="$(cat "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null || true)"
+        dmc_gov="$(cat /sys/class/devfreq/dmc/governor 2>/dev/null || true)"
+        npu_gov="$(cat /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true)"
+        [ -e /sys/bus/platform/devices/fde40000.npu/driver ] && npu_bound=1
+        mkdir -p "$(dirname "${SOC_STATE_FILE}")" 2>/dev/null || true
+        tmp="${SOC_STATE_FILE}.tmp"
+        if cat > "${tmp}" <<EOF
+SOC_CPU_GOV=${cpu_gov}
+SOC_DMC_GOV=${dmc_gov}
+SOC_NPU_GOV=${npu_gov}
+SOC_NPU_BOUND=${npu_bound}
+EOF
+        then
+            mv -f "${tmp}" "${SOC_STATE_FILE}" || rm -f "${tmp}"
+        else
+            rm -f "${tmp}"
+        fi
+        if [ ! -f "${SOC_STATE_FILE}" ]; then
+            err "failed to save SoC standby state"
+        fi
+    fi
+
+    if [ -w "${CPU_CPUFREQ_DIR}/scaling_governor" ]; then
+        if echo powersave > "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null; then
+            log "CPU governor: powersave"
+        else
+            err "failed to set CPU governor powersave"
+        fi
+    fi
+    if [ -w /sys/class/devfreq/dmc/governor ]; then
+        echo powersave > /sys/class/devfreq/dmc/governor 2>/dev/null || true
+    fi
+
+    if [ -e /sys/bus/platform/devices/fde40000.npu/driver ] &&
+       [ -w /sys/bus/platform/drivers/RKNPU/unbind ]; then
+        if echo fde40000.npu > /sys/bus/platform/drivers/RKNPU/unbind 2>/dev/null; then
+            log "NPU powered down (driver unbound)"
+        elif [ -w /sys/class/devfreq/fde40000.npu/governor ]; then
+            echo powersave > /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true
+        fi
+    elif [ -w /sys/class/devfreq/fde40000.npu/governor ]; then
+        echo powersave > /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true
+    fi
+
+    if [ -e /sys/bus/platform/devices/fe0a0000.hdmi/driver ] &&
+       [ -w /sys/bus/platform/drivers/dwhdmi-rockchip/unbind ]; then
+        if echo fe0a0000.hdmi > /sys/bus/platform/drivers/dwhdmi-rockchip/unbind 2>/dev/null; then
+            log "HDMI controller disabled"
+        else
+            err "failed to disable HDMI controller"
+        fi
+    fi
+
+    # WiFi/Bluetooth are permanently disabled; only developer mode loads them.
+    if [ -d /sys/module/8723du ]; then
+        rmmod 8723du 2>/dev/null || err "failed to unload 8723du"
+    fi
+    if [ -d /sys/module/rtk_btusb ]; then
+        rmmod rtk_btusb 2>/dev/null || err "failed to unload rtk_btusb"
+    fi
+    log "SoC low-power state applied"
+    return 0
+}
+
+exit_soc_low_power()
+{
+    if [ ! -f "${SOC_STATE_FILE}" ]; then
+        return 0
+    fi
+    local key value cpu_gov="" dmc_gov="" npu_gov="" npu_bound=0
+    while IFS='=' read -r key value; do
+        case "${key}" in
+            SOC_CPU_GOV) cpu_gov="${value}" ;;
+            SOC_DMC_GOV) dmc_gov="${value}" ;;
+            SOC_NPU_GOV) npu_gov="${value}" ;;
+            SOC_NPU_BOUND) npu_bound="${value}" ;;
+        esac
+    done < "${SOC_STATE_FILE}"
+
+    if [ -n "${cpu_gov}" ] && [ -w "${CPU_CPUFREQ_DIR}/scaling_governor" ]; then
+        echo "${cpu_gov}" > "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null || \
+            err "failed to restore CPU governor ${cpu_gov}"
+    fi
+    if [ -n "${dmc_gov}" ] && [ -w /sys/class/devfreq/dmc/governor ]; then
+        echo "${dmc_gov}" > /sys/class/devfreq/dmc/governor 2>/dev/null || true
+    fi
+
+    if [ "${npu_bound}" = "1" ]; then
+        if [ ! -e /sys/bus/platform/devices/fde40000.npu/driver ] &&
+           [ -w /sys/bus/platform/drivers/RKNPU/bind ]; then
+            if echo fde40000.npu > /sys/bus/platform/drivers/RKNPU/bind 2>/dev/null; then
+                log "NPU restored (driver bound)"
+            else
+                err "failed to rebind NPU driver"
+            fi
+        fi
+        if [ -n "${npu_gov}" ] && [ -w /sys/class/devfreq/fde40000.npu/governor ]; then
+            local current_gov
+            current_gov="$(cat /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true)"
+            if [ "${current_gov}" != "${npu_gov}" ]; then
+                echo "${npu_gov}" > /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true
+            fi
+        fi
+    elif [ -n "${npu_gov}" ] && [ -w /sys/class/devfreq/fde40000.npu/governor ]; then
+        echo "${npu_gov}" > /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true
+    fi
+
+    rm -f "${SOC_STATE_FILE}" 2>/dev/null || true
+    log "SoC power state restored"
+    return 0
+}
+
 enter_standby()
 {
     if [ ! -w "${LED_PATH}" ]; then
@@ -271,6 +389,12 @@ enter_standby()
         err "unexpected FPGA power GPIO value: ${value}"
         return 1
     fi
+    local power_mode_script="${BEAMEDGE_ROOT}/scripts/runtime/beamedge_power_mode.sh"
+    if [ -f "${power_mode_script}" ]; then
+        bash "${power_mode_script}" low >/dev/null 2>&1 || \
+            err "failed to apply low-power service profile"
+    fi
+    enter_soc_low_power
     log "FPGA standby mode entered"
     return 0
 }
@@ -281,6 +405,7 @@ exit_standby()
         err "fpga-power GPIO is not writable: ${LED_PATH}"
         return 1
     fi
+    exit_soc_low_power
     log "stopping server and unloading xdma for a clean PCIe re-enumeration"
     stop_server || return 1
     unload_xdma || return 1

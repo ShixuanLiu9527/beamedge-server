@@ -31,7 +31,7 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **故障检测与识别** - 特征提取, RKNN NPU 推理与后处理.
 - **网络服务** - 单 TCP 端口, JSON 控制消息与二进制数据流(波束形成结果, 扫描图, 推理 tensor); 有界队列与丢弃策略保护实时路径.
 - **运行模式** - `set_power_mode` 选择运行模式性能档位 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询、扫描更新和推理触发频率; 这些档位保持 FPGA 供电运行, 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
-- **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 两次进入待机最小间隔为 60 秒.
+- **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 待机同时限制 CPU 到最低频、固定 DMC 低频、关闭 NPU/HDMI 并卸载 WiFi/蓝牙模块; 退出待机时恢复 CPU/DMC/NPU, WiFi/蓝牙和 HDMI 保持关闭直到在 developer 模式中显式开启. 两次进入待机最小间隔为 60 秒.
 - **调试工具** - `fpga_tool` 寄存器/内存访问工具, 以及可在主机上独立构建的 mock server 和网络测试.
 
 ## 架构
@@ -162,7 +162,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置; 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` 临时恢复可选服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
+`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置: `low` 会停止、禁用并 mask 所有与 server 无关的服务 (桌面, 无线, 打印, SSH, cron, syslog, NTP, snapd, unattended/apt 定时器等), 卸载 WiFi/蓝牙模块并关闭 HDMI. 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer [target...]` 临时加载 WiFi/蓝牙模块并恢复选定服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
 
 `scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 包含分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
 
