@@ -281,7 +281,7 @@
 
 每个 `channels.<name>` 对象包含以十进制字符串表示的 `mean` 和 `std` (单位 V), `bad` (`"1"` 或 `"0"`) 以及 `reason` (取值为 `mean`, `std_low`, `std_high`, `std_zero` 的逗号分隔列表; 正常时为空).
 
-检测在 server 启动时, worker 线程启动之前串行执行一次: 连续读取 `MIC_HEALTH_CBUF_BLOCKS` (5) 块互不重叠的 CBUF 数据, 计算每通道的均值和总体标准差, 并使用跨通道稳健判断: 标准差需位于 16 通道标准差中位数的 `0.25x` 到 `4x` 范围内; 均值相对中位数的偏差不能同时超过 `0.2 V` 和 `4 * 1.4826 * MAD`. 阈值定义在 `core/config.h`. 结果保存在内存中, `get_mic_health` 返回完整结果, `get_status` 返回摘要字段. 正常无错误.
+检测在 server 启动时, worker 线程启动之前串行执行一次: 连续读取 `MIC_HEALTH_CBUF_BLOCKS` (5) 块互不重叠的 CBUF 数据, 计算每通道的均值和总体标准差, 并使用跨通道稳健判断: 标准差需位于 16 通道标准差中位数的 `0.25x` 到 `4x` 范围内; 均值相对中位数的偏差不能同时超过 `0.2 V` 和 `4 * 1.4826 * MAD`. 阈值定义在 `core/config.h`. 结果保存在内存中, 并原子写入 `./logs/mic_health.json` (字段与接口一致, 另含 `fs` 和 `updated_at`); `get_mic_health` 返回完整结果, `get_status` 返回摘要字段. 正常无错误.
 
 #### 4.6.2 波束形成控制命令
 

@@ -5,10 +5,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <cerrno>
 #include <fstream>
 #include <iomanip>
 #include <signal.h>
 #include <sstream>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -288,6 +294,90 @@ namespace
         std::ostringstream stream;
         stream << std::fixed << std::setprecision(9) << value;
         return stream.str();
+    }
+
+    std::string NowIsoUtc()
+    {
+        const std::time_t now = std::time(nullptr);
+        struct tm tm_value;
+        gmtime_r(&now, &tm_value);
+        char buffer[32];
+        std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &tm_value);
+        return buffer;
+    }
+
+    nlohmann::json BuildMicHealthJson(const beamedge::MicHealthResult &health,
+                                      double fs,
+                                      const std::string &updated_at)
+    {
+        nlohmann::json output = nlohmann::json::object();
+        output["status"] = health.status.empty() ? "unknown" : health.status;
+        output["bad_channels"] = health.bad_channels;
+        output["error"] = health.error;
+        output["blocks"] = std::to_string(MIC_HEALTH_CBUF_BLOCKS);
+        output["fs"] = std::to_string(fs);
+        output["updated_at"] = updated_at;
+        nlohmann::json channels = nlohmann::json::object();
+        for (const auto &channel : health.channels)
+        {
+            nlohmann::json entry = nlohmann::json::object();
+            entry["mean"] = FormatVoltage(channel.mean);
+            entry["std"] = FormatVoltage(channel.std_dev);
+            entry["bad"] = channel.bad ? "1" : "0";
+            entry["reason"] = channel.reason;
+            channels[channel.channel] = entry;
+        }
+        output["channels"] = channels;
+        return output;
+    }
+
+    bool WriteFileAtomic(const std::string &path,
+                         const std::string &content,
+                         std::string *error)
+    {
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos && slash > 0)
+        {
+            const std::string directory = path.substr(0, slash);
+#ifdef _WIN32
+            const int mkdir_result = _mkdir(directory.c_str());
+#else
+            const int mkdir_result = mkdir(directory.c_str(), 0755);
+#endif
+            if (mkdir_result != 0 && errno != EEXIST)
+            {
+                if (error != nullptr)
+                    *error = "cannot create directory " + directory;
+                return false;
+            }
+        }
+        const std::string temp_path = path + ".tmp";
+        {
+            std::ofstream file(temp_path, std::ios::trunc);
+            if (!file.is_open())
+            {
+                if (error != nullptr)
+                    *error = "cannot open " + temp_path;
+                return false;
+            }
+            file << content;
+            file.close();
+            if (!file)
+            {
+                std::remove(temp_path.c_str());
+                if (error != nullptr)
+                    *error = "failed to write " + temp_path;
+                return false;
+            }
+        }
+        if (std::rename(temp_path.c_str(), path.c_str()) != 0)
+        {
+            std::remove(temp_path.c_str());
+            if (error != nullptr)
+                *error = "failed to replace " + path;
+            return false;
+        }
+        return true;
     }
 }
 
@@ -802,6 +892,14 @@ bool beamedge::ServerCore::RunMicrophoneHealthCheck(std::string *error)
     {
         std::lock_guard<std::mutex> lock(this->mut_status_); /* LOCK */
         this->mic_health_ = result;
+    }
+    {
+        const nlohmann::json health_json = BuildMicHealthJson(result, config.fs, NowIsoUtc());
+        std::string write_error;
+        if (!WriteFileAtomic(MIC_HEALTH_OUTPUT_PATH, health_json.dump(4) + "\n", &write_error))
+        {
+            SERVER_LOG(V_WARN) << "[server] failed to write microphone health json: " << write_error;
+        }
     }
     if (error != nullptr)
         *error = result.error;
