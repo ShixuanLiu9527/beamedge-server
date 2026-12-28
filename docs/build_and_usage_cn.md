@@ -88,7 +88,8 @@ beamedge/
 └── scripts/
     ├── runtime/
     │   ├── run_server.sh     # 服务器启动脚本
-    │   └── run_updater.sh    # 升级服务启动脚本
+    │   ├── run_updater.sh    # 升级服务启动脚本
+    │   └── beamedge_power_mode.sh # 低功耗 / 开发者服务配置脚本
     ├── setup/
     │   ├── setup_all.sh      # 一键配置静态 IP + DHCP + 开机服务
     │   ├── net_config.sh     # 静态 IP 配置

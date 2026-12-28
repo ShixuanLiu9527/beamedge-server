@@ -24,6 +24,7 @@ scripts/
 ├── runtime/                    # scripts tree copied to beamedge/scripts/
 │   ├── runtime/run_server.sh
 │   ├── runtime/run_updater.sh
+│   ├── runtime/beamedge_power_mode.sh
 │   ├── setup/
 │   │   ├── setup_all.sh
 │   │   ├── net_config.sh

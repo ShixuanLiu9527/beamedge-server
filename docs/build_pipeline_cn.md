@@ -23,6 +23,7 @@ scripts/
 ├── runtime/                    # 拷贝到 beamedge/scripts/ 的板端脚本树
 │   ├── runtime/run_server.sh
 │   ├── runtime/run_updater.sh
+│   ├── runtime/beamedge_power_mode.sh
 │   ├── setup/
 │   │   ├── setup_all.sh
 │   │   ├── net_config.sh
