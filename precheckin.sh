@@ -31,12 +31,14 @@ usage()
 Usage: $0 [--branch BRANCH] [--push] [--skip-test] [--skip-all] [--package] [--docs-only]
 
 Trigger the Pre-checkin workflow for the current commit and wait for it.
+Markdown-only changes (docs/, *.md, VERSION) are auto-detected as docs-only by
+the workflow; --docs-only requests the same mode explicitly.
   --branch BRANCH  Branch to check (default: the current branch)
   --push           Push the branch to origin before triggering
   --skip-test      Skip host runtime smoke tests (build still runs)
   --skip-all       Skip build, tests and packaging (status only)
   --package        Also create the release tarball and upload it
-  --docs-only      Skip the build; pass only when the diff against main is docs/ or VERSION only
+  --docs-only      Skip the build; auto-detected when the diff against main is docs/, *.md or VERSION only
   -h, --help       Show this help
 EOF
 }
@@ -116,6 +118,17 @@ fi
 
 if [ -n "$(git status --porcelain)" ] && [ "${BRANCH}" = "$(git rev-parse --abbrev-ref HEAD)" ]; then
     echo "WARNING: the working tree has uncommitted changes; the workflow uses the pushed commit." >&2
+fi
+
+if [ "${DOCS_ONLY}" != "true" ] && [ "${SKIP_ALL}" != "true" ]; then
+    CHANGED="$(git diff --name-only --no-renames origin/main...HEAD 2>/dev/null || true)"
+    if [ -n "${CHANGED}" ]; then
+        NON_DOCS="$(printf '%s\n' "${CHANGED}" | grep -vE '^(docs/|VERSION$|.*\.md$)' || true)"
+        if [ -z "${NON_DOCS}" ]; then
+            DOCS_ONLY=true
+            echo "Detected documentation-only changes; using docs-only Pre-checkin."
+        fi
+    fi
 fi
 
 REPO="$(gh repo view --json nameWithOwner --jq '.nameWithOwner')" || fail "Cannot determine the GitHub repository."
