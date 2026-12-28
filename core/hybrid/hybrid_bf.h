@@ -77,8 +77,8 @@ namespace beamedge
     private:
         std::shared_ptr<spdlog::logger> hybrid_logger;
 
-        struct FpgaState; /* DMA descriptors/config, defined in hybrid_bf.cpp */
-        struct FirJob;    /* Latest expected frequency response for the FIR worker, defined in hybrid_bf.cpp */
+        struct FpgaState; /* DMA descriptors/config, defined in hybrid_bf/common.h */
+        struct FirJob;    /* Latest expected frequency response for the FIR worker, defined in hybrid_bf/common.h */
 
         bool config_done;
         std::vector<std::thread> threads;              /* Beam former threads */
