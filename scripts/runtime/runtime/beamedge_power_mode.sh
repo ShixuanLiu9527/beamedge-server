@@ -8,12 +8,13 @@
 #
 # low:
 #   Stop, disable and mask optional desktop/wireless/printing services, block
-#   WiFi/Bluetooth radios and unbind the unused HDMI controller (serial-console
-#   board). Invoked automatically before the server starts.
+#   WiFi/Bluetooth radios, unload the WiFi/Bluetooth modules and unbind the
+#   unused HDMI controller (serial-console board). Invoked automatically before
+#   the server starts.
 # developer:
-#   Temporarily unmask and start selected optional services and unblock radios.
-#   Services remain disabled for the next boot, so low-power mode is restored
-#   on the next boot or server start.
+#   Temporarily load the WiFi/Bluetooth modules, unmask and start selected
+#   optional services and unblock radios. Low-power mode is restored on the
+#   next boot or server start.
 # status:
 #   Show current unit and radio state.
 
@@ -60,6 +61,8 @@ MASK_UNITS=(
     triggerhappy.socket
 )
 
+MODULE_DIR="${BEAMEDGE_MODULE_DIR:-/usr/local/modules/rk3568}"
+
 usage()
 {
     cat <<EOF
@@ -101,6 +104,54 @@ block_radios()
     if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager 2>/dev/null; then
         nmcli radio wifi off >/dev/null 2>&1 || true
     fi
+}
+
+module_loaded()
+{
+    [ -d "/sys/module/$1" ]
+}
+
+load_module()
+{
+    local name="$1" file="${MODULE_DIR}/$1.ko"
+    if module_loaded "${name}"; then
+        return 0
+    fi
+    if [ ! -f "${file}" ]; then
+        echo "[power] warning: module not found: ${file}" >&2
+        return 1
+    fi
+    if ! insmod "${file}" >/dev/null 2>&1; then
+        echo "[power] warning: failed to load ${name}" >&2
+        return 1
+    fi
+    return 0
+}
+
+unload_module()
+{
+    local name="$1" i
+    if ! module_loaded "${name}"; then
+        return 0
+    fi
+    for i in $(seq 1 10); do
+        if rmmod "${name}" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "[power] warning: failed to unload ${name}" >&2
+    return 1
+}
+
+wait_for_path()
+{
+    local path="$1" tries="${2:-40}" i
+    for i in $(seq 1 "${tries}"); do
+        [ -e "${path}" ] && return 0
+        sleep 0.05
+    done
+    return 1
 }
 
 apply_low()
@@ -166,6 +217,10 @@ apply_low()
         systemctl set-default multi-user.target >/dev/null 2>&1 || true
     fi
     block_radios
+    # WiFi/Bluetooth stay disabled in normal and low-power modes; only the
+    # developer mode loads these modules again.
+    unload_module 8723du || true
+    unload_module rtk_btusb || true
     # The board is serial-console only; unbind the unused HDMI controller so its
     # power domain and clocks stay gated in both running and standby modes.
     if [ -e /sys/bus/platform/devices/fe0a0000.hdmi/driver ] &&
@@ -240,12 +295,16 @@ apply_developer()
         start_units getty@tty1.service
     fi
     if want bluetooth; then
+        load_module rtk_btusb || true
+        wait_for_path /sys/class/bluetooth/hci0 40 || true
         if command -v rfkill >/dev/null 2>&1; then
             rfkill unblock bluetooth >/dev/null 2>&1 || true
         fi
         start_units bluetooth.service blueman-mechanism.service
     fi
     if want wifi; then
+        load_module 8723du || true
+        wait_for_path /sys/class/net/wlan0 40 || true
         if command -v rfkill >/dev/null 2>&1; then
             rfkill unblock wifi >/dev/null 2>&1 || true
         fi

@@ -36,7 +36,6 @@ PCI_WAIT_SEC="${BEAMEDGE_FPGA_PCI_WAIT_SEC:-20}"
 START_WAIT_SEC="${BEAMEDGE_FPGA_SERVER_WAIT_SEC:-30}"
 SOC_STATE_FILE="${BEAMEDGE_SOC_STATE_FILE:-/run/beamedge-soc-standby.state}"
 CPU_CPUFREQ_DIR="${BEAMEDGE_CPU_CPUFREQ_DIR:-/sys/devices/system/cpu/cpufreq/policy0}"
-MODULE_DIR="${BEAMEDGE_MODULE_DIR:-/usr/local/modules/rk3568}"
 ACTION="${1:-}"
 
 usage()
@@ -254,18 +253,12 @@ start_server()
 
 enter_soc_low_power()
 {
-    local cpu_gov dmc_gov npu_gov npu_bound=0 mod_wifi=0 mod_bt=0 tmp
+    local cpu_gov dmc_gov npu_gov npu_bound=0 tmp
     if [ ! -f "${SOC_STATE_FILE}" ]; then
         cpu_gov="$(cat "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null || true)"
         dmc_gov="$(cat /sys/class/devfreq/dmc/governor 2>/dev/null || true)"
         npu_gov="$(cat /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true)"
         [ -e /sys/bus/platform/devices/fde40000.npu/driver ] && npu_bound=1
-        if [ -f "${MODULE_DIR}/8723du.ko" ] && [ -d /sys/module/8723du ]; then
-            mod_wifi=1
-        fi
-        if [ -f "${MODULE_DIR}/rtk_btusb.ko" ] && [ -d /sys/module/rtk_btusb ]; then
-            mod_bt=1
-        fi
         mkdir -p "$(dirname "${SOC_STATE_FILE}")" 2>/dev/null || true
         tmp="${SOC_STATE_FILE}.tmp"
         if cat > "${tmp}" <<EOF
@@ -273,8 +266,6 @@ SOC_CPU_GOV=${cpu_gov}
 SOC_DMC_GOV=${dmc_gov}
 SOC_NPU_GOV=${npu_gov}
 SOC_NPU_BOUND=${npu_bound}
-SOC_MOD_WIFI=${mod_wifi}
-SOC_MOD_BT=${mod_bt}
 EOF
         then
             mv -f "${tmp}" "${SOC_STATE_FILE}" || rm -f "${tmp}"
@@ -317,10 +308,11 @@ EOF
         fi
     fi
 
-    if [ -d /sys/module/8723du ] && [ -f "${MODULE_DIR}/8723du.ko" ]; then
+    # WiFi/Bluetooth are permanently disabled; only developer mode loads them.
+    if [ -d /sys/module/8723du ]; then
         rmmod 8723du 2>/dev/null || err "failed to unload 8723du"
     fi
-    if [ -d /sys/module/rtk_btusb ] && [ -f "${MODULE_DIR}/rtk_btusb.ko" ]; then
+    if [ -d /sys/module/rtk_btusb ]; then
         rmmod rtk_btusb 2>/dev/null || err "failed to unload rtk_btusb"
     fi
     log "SoC low-power state applied"
@@ -332,15 +324,13 @@ exit_soc_low_power()
     if [ ! -f "${SOC_STATE_FILE}" ]; then
         return 0
     fi
-    local key value cpu_gov="" dmc_gov="" npu_gov="" npu_bound=0 mod_wifi=0 mod_bt=0
+    local key value cpu_gov="" dmc_gov="" npu_gov="" npu_bound=0
     while IFS='=' read -r key value; do
         case "${key}" in
             SOC_CPU_GOV) cpu_gov="${value}" ;;
             SOC_DMC_GOV) dmc_gov="${value}" ;;
             SOC_NPU_GOV) npu_gov="${value}" ;;
             SOC_NPU_BOUND) npu_bound="${value}" ;;
-            SOC_MOD_WIFI) mod_wifi="${value}" ;;
-            SOC_MOD_BT) mod_bt="${value}" ;;
         esac
     done < "${SOC_STATE_FILE}"
 
@@ -372,20 +362,6 @@ exit_soc_low_power()
         echo "${npu_gov}" > /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true
     fi
 
-    local restore_cmd=""
-    if [ "${mod_bt}" = "1" ] && [ ! -d /sys/module/rtk_btusb ] &&
-       [ -f "${MODULE_DIR}/rtk_btusb.ko" ]; then
-        restore_cmd+="insmod '${MODULE_DIR}/rtk_btusb.ko' 2>/dev/null; "
-    fi
-    if [ "${mod_wifi}" = "1" ] && [ ! -d /sys/module/8723du ] &&
-       [ -f "${MODULE_DIR}/8723du.ko" ]; then
-        restore_cmd+="insmod '${MODULE_DIR}/8723du.ko' 2>/dev/null; "
-    fi
-    if [ -n "${restore_cmd}" ]; then
-        # Loading the WiFi/BT modules takes ~1 s; overlap it with FPGA power-up so
-        # standby exit latency does not grow.
-        nohup bash -c "${restore_cmd}" >/dev/null 2>&1 &
-    fi
     rm -f "${SOC_STATE_FILE}" 2>/dev/null || true
     log "SoC power state restored"
     return 0
