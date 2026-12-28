@@ -162,6 +162,7 @@
 | `disable_scan` | `{}` | 关闭扫描帧推送 |
 | `set_power_mode` | `{"mode":"balanced"}` | 选择运行模式性能档位: `performance`, `balanced` 或 `low_power` |
 | `get_status` | `{}` | 运行/扫描/推理/功耗/升级状态 |
+| `get_mic_health` | `{}` | 启动时麦克风各通道 mean/std 检测结果 |
 | `get_array_config` | `{}` | 返回已保存的 `array_config.json` (`params.array_config`) |
 | `set_array_config` | `{"array_config":{...}}` | 校验并持久化 `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | 校验并持久化 `configs/fir_config.json` 中的 FIR 长度 |
@@ -252,6 +253,9 @@
 | `power_cbuf_poll_hz` | CBUF/算法轮询频率上限 (Hz) |
 | `power_scan_max_hz` | 扫描更新频率上限 (Hz) |
 | `power_inference_max_hz` | 推理触发频率上限 (Hz) |
+| `mic_status` | 麦克风健康状态: `ok`, `error` 或 `unknown` |
+| `mic_bad_channels` | 异常 ADC 通道名列表, 逗号分隔; 无异常时为空 |
+| `mic_error` | 麦克风检测执行错误信息; 无错误时为空 |
 | `inference_ready` | 推理可用时为 `"1"`, 否则 `"0"` |
 | `inference_tensor_length` | 输出 tensor 元素个数; 不可用时 `"0"` |
 | `inference_format` | `"q31"` |
@@ -260,6 +264,24 @@
 | `server_version` | `./version.json` 中的 `version` |
 
 错误: 正常情况下无.
+
+##### `get_mic_health`
+
+请求 `params`: 无 (`{}`).
+
+响应 `params`:
+
+| 字段 | 值 | 说明 |
+| :--- | :--- | :--- |
+| `status` | string | 麦克风健康状态: `ok`, `error` 或 `unknown` |
+| `bad_channels` | string | 异常硬件通道名列表 (`A1`-`A8`, `B1`-`B8`), 逗号分隔; 无异常时为空 |
+| `error` | string | 检测执行错误信息; 无错误时为空 |
+| `blocks` | string | 采样使用的 CBUF 块数量 (`5`) |
+| `channels` | object | 以硬件通道名为 key 的各通道结果 |
+
+每个 `channels.<name>` 对象包含以十进制字符串表示的 `mean` 和 `std` (单位 V), `bad` (`"1"` 或 `"0"`) 以及 `reason` (取值为 `mean`, `std_low`, `std_high`, `std_zero` 的逗号分隔列表; 正常时为空).
+
+检测在 server 启动时, worker 线程启动之前串行执行一次: 连续读取 `MIC_HEALTH_CBUF_BLOCKS` (5) 块互不重叠的 CBUF 数据, 计算每通道的均值和总体标准差, 并使用跨通道稳健判断: 标准差需位于 16 通道标准差中位数的 `0.25x` 到 `4x` 范围内; 均值相对中位数的偏差不能同时超过 `0.2 V` 和 `4 * 1.4826 * MAD`. 阈值定义在 `core/config.h`. 结果保存在内存中, `get_mic_health` 返回完整结果, `get_status` 返回摘要字段. 正常无错误.
 
 #### 4.6.2 波束形成控制命令
 

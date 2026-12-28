@@ -391,6 +391,29 @@ namespace
             CHECK(response["params"]["power_inference_max_hz"].get<std::string>() == "5");
         }
 
+        send_request(72, R"({"cmd":"get_status","params":{}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 72);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(response["ok"].get<bool>());
+            CHECK(response["params"]["mic_status"].get<std::string>() == "ok");
+            CHECK(response["params"]["mic_bad_channels"].get<std::string>().empty());
+        }
+
+        send_request(73, R"({"cmd":"get_mic_health","params":{}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 73);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(response["ok"].get<bool>());
+            CHECK(response["params"]["status"].get<std::string>() == "ok");
+            CHECK(response["params"]["blocks"].get<std::string>() == "5");
+            CHECK(response["params"]["channels"].size() == 16);
+            CHECK(response["params"]["channels"]["A1"]["bad"].get<std::string>() == "0");
+            CHECK(response["params"]["channels"]["B8"].contains("std"));
+        }
+
         beamedge::net::BfDataHeader bf;
         bf.sample_rate_millihz = 10000000;
         bf.sample_count = 4;

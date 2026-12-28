@@ -4,6 +4,7 @@
 #include <vector>
 #include <Eigen/Dense>
 #include "core/misc/resize.h"
+#include "core/hybrid/mic_health.h"
 
 namespace
 {
@@ -45,6 +46,32 @@ namespace
         Check(vector.size() == 3, "std::vector resize");
         beamedge::ResizeIfNeeded(vector, static_cast<std::size_t>(3));
         Check(vector.size() == 3, "std::vector same-size resize");
+    }
+
+    void TestMicHealthEvaluation()
+    {
+        std::vector<beamedge::MicHealthChannel> channels;
+        for (uint32_t i = 0; i < 16; ++i)
+        {
+            beamedge::MicHealthChannel channel;
+            channel.channel = "A" + std::to_string(i + 1);
+            channel.mean = 0.01 * static_cast<double>(i % 3);
+            channel.std_dev = 0.001;
+            channels.push_back(channel);
+        }
+        auto result = beamedge::EvaluateMicHealth(channels);
+        Check(result.valid && result.status == "ok" && result.bad_channels.empty(), "normal mic health");
+
+        channels[2].std_dev = 0.0001;
+        channels[5].std_dev = 0.01;
+        channels[7].mean = 2.0;
+        result = beamedge::EvaluateMicHealth(channels);
+        Check(result.valid && result.status == "error", "bad mic health status");
+        Check(channels[2].channel == "A3" && channels[5].channel == "A6" && channels[7].channel == "A8", "channel labels");
+        Check(result.channels[2].bad && result.channels[2].reason == "std_low", "std_low detection");
+        Check(result.channels[5].bad && result.channels[5].reason == "std_high", "std_high detection");
+        Check(result.channels[7].bad && result.channels[7].reason == "mean", "mean detection");
+        Check(!result.channels[0].bad && !result.channels[15].bad, "normal channels stay good");
     }
 
     void TestCbfBatchRecurrence()
@@ -117,6 +144,7 @@ namespace
 int main()
 {
     TestResizeIfNeeded();
+    TestMicHealthEvaluation();
     TestCbfBatchRecurrence();
     if (failures == 0)
     {
