@@ -4,6 +4,7 @@
 #include <Eigen/Dense>
 #include "config.h"
 #include "hybrid/hybrid_bf.h"
+#include "hybrid/mic_health_sampler.h"
 #include "algo/bf/bf_engine.h"
 #include "algo/bf/bf_algo.h"
 #include "algo/bf/scan_taper.h"
@@ -21,12 +22,6 @@ struct beamedge::HybridBeamformer::FpgaState
 {
     std::vector<beamedge::ScatterGatherDescriptor> dma_descriptors; /* SG descriptors for AXI DMA */
     beamedge::SGDescriptorConfig sg_descriptor_config;              /* SG descriptor config */
-};
-
-struct beamedge::HybridBeamformer::FirJob
-{
-    Eigen::MatrixXcd response; /* Expected frequency response, M x (N/2+1), including predelay */
-    double fs = 0.0;           /* Sampling frequency used to synthesize the FIR bank */
 };
 
 bool beamedge::ParsePowerMode(const std::string &name, PowerMode *mode)
@@ -62,28 +57,18 @@ const char *beamedge::PowerModeName(PowerMode mode)
 #define HYBRID_LOG(level) _LOG(this->hybrid_logger ? this->hybrid_logger : spdlog::default_logger(), level)
 
 beamedge::HybridBeamformer::HybridBeamformer()
+    : fir_worker_(this->system_run, [this](const beamedge::FirWorker::Job &job)
+                  { this->ProcessFirJob(job); })
 {
     this->config_done = false;
     this->system_run.store(false);
     this->bf_enable.store(false);
     this->hw_fs.store(0.0);
+    this->scan_worker_.SetErrorLogger([this](const std::string &message)
+                                      { HYBRID_LOG(V_ERROR) << message; });
     this->fpga_state_ = std::make_unique<FpgaState>();
     this->controller = std::make_unique<beamedge::FPGAController>();
     this->fault_detector = std::make_unique<beamedge::FaultDetector>();
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
-        this->scan_points_in_hemisphere = DEFAULT_SCANNING_POINTS_IN_HALF;
-        this->scan_alt_min = DEFAULT_SCANNING_ALTITUDE_MIN;
-        this->scan_wave_velocity = DEFAULT_WAVE_VELOCITY;
-        this->scan_taper_type = DEFAULT_SCAN_TAPER_TYPE;
-        this->scan_taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
-        this->scan_weighting = DEFAULT_SCAN_WEIGHTING;
-        beamedge::FibonacciGrid(this->scan_points_in_hemisphere,
-                                this->scan_alt_min,
-                                &this->scan_alt,
-                                &this->scan_az);
-    }
-    this->scan_options_initialized.store(false);
     beamedge::PowerMode default_mode = beamedge::PowerMode::PERFORMANCE;
     beamedge::ParsePowerMode(POWER_MODE_DEFAULT, &default_mode);
     this->SetPowerMode(default_mode);
@@ -149,140 +134,31 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthRe
             *error = result->error;
         return false;
     }
-    if (!std::isfinite(fs) || fs <= 0.0)
+
+    beamedge::MicHealthSampler sampler;
+    bool ok = false;
     {
-        result->status = "error";
-        result->error = "invalid sampling frequency";
-        if (error != nullptr)
-            *error = result->error;
+        std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+        ok = sampler.Sample(this->controller.get(),
+                            fs,
+                            [this]()
+                            { return this->ResetHardwareBeamformer(); },
+                            [this](const std::string &message)
+                            { HYBRID_LOG(V_ERROR) << message; },
+                            result,
+                            error);
+    }
+    if (!ok)
         return false;
+    HYBRID_LOG(V_INFO) << "Microphone health check: status=" << result->status
+                       << " bad_channels=" << (result->bad_channels.empty() ? "none" : result->bad_channels);
+    for (const auto &channel : result->channels)
+    {
+        HYBRID_LOG(V_INFO) << "  " << channel.channel << " mean=" << channel.mean
+                           << " std=" << channel.std_dev
+                           << (channel.bad ? (" bad=" + channel.reason) : "");
     }
-
-    std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
-    bool hardware_touched = false;
-    auto cleanup = [&]()
-    {
-        if (!hardware_touched)
-            return;
-        try
-        {
-            if (!this->ResetHardwareBeamformer())
-            {
-                HYBRID_LOG(V_WARN) << "Microphone health check: FPGA cleanup reset failed.";
-            }
-        }
-        catch (const std::exception &e)
-        {
-            HYBRID_LOG(V_WARN) << "Microphone health check cleanup exception: " << e.what();
-        }
-        hardware_touched = false;
-    };
-    auto fail = [&](const std::string &message)
-    {
-        cleanup();
-        result->valid = false;
-        result->status = "error";
-        result->error = message;
-        result->bad_channels.clear();
-        result->channels.clear();
-        if (error != nullptr)
-            *error = message;
-        HYBRID_LOG(V_ERROR) << "Microphone health check failed: " << message;
-        return false;
-    };
-
-    try
-    {
-        hardware_touched = true;
-        if (!this->ResetHardwareBeamformer())
-            return fail("failed to reset FPGA hardware");
-        if (!beamedge::FPGA_API__ADC__StartADC(this->controller.get(), fs))
-            return fail("failed to start ADC");
-
-        const uint32_t cbuf_points = this->controller->dev__circular_buffer.SignalPoints();
-        if (cbuf_points == 0)
-            return fail("invalid circular buffer size");
-        const double block_period_ms = 1000.0 * static_cast<double>(cbuf_points) / fs;
-        const int timeout_ms = std::clamp(
-            static_cast<int>(std::ceil(block_period_ms * 2.0)),
-            MIC_HEALTH_BLOCK_MIN_TIMEOUT_MS,
-            MIC_HEALTH_BLOCK_MAX_TIMEOUT_MS);
-
-        std::vector<double> means(ADC_CHANNEL_NUMBER, 0.0);
-        std::vector<double> m2s(ADC_CHANNEL_NUMBER, 0.0);
-        std::vector<uint64_t> counts(ADC_CHANNEL_NUMBER, 0);
-        for (int block = 0; block < MIC_HEALTH_CBUF_BLOCKS; ++block)
-        {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-            bool refreshed = false;
-            while (std::chrono::steady_clock::now() < deadline)
-            {
-                if (this->controller->dev__circular_buffer.Refreshed())
-                {
-                    refreshed = true;
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            if (!refreshed)
-                return fail("timeout waiting for CBUF block " + std::to_string(block));
-            SignalData signal;
-            if (!beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &signal))
-                return fail("failed to read CBUF block " + std::to_string(block));
-            if (signal._channel_data.size() < ADC_CHANNEL_NUMBER)
-                return fail("short CBUF channel data in block " + std::to_string(block));
-            for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ++ch)
-            {
-                const auto &samples = signal._channel_data[ch];
-                if (samples.empty())
-                    return fail("empty CBUF channel data in block " + std::to_string(block));
-                for (const auto &sample : samples)
-                {
-                    const double value = sample.real();
-                    counts[ch] += 1;
-                    const double delta = value - means[ch];
-                    means[ch] += delta / static_cast<double>(counts[ch]);
-                    const double delta2 = value - means[ch];
-                    m2s[ch] += delta * delta2;
-                }
-            }
-        }
-        cleanup();
-
-        std::vector<MicHealthChannel> channels;
-        channels.reserve(ADC_CHANNEL_NUMBER);
-        for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ++ch)
-        {
-            if (counts[ch] == 0)
-                return fail("no samples for channel " + std::string(ADC_CHANNEL_ADDR_MAP[ch]));
-            MicHealthChannel channel;
-            channel.channel = ADC_CHANNEL_ADDR_MAP[ch];
-            channel.mean = means[ch];
-            channel.std_dev = std::sqrt(std::max(0.0, m2s[ch] / static_cast<double>(counts[ch])));
-            channels.push_back(channel);
-        }
-        *result = beamedge::EvaluateMicHealth(channels);
-        if (!result->valid)
-        {
-            if (error != nullptr)
-                *error = result->error;
-            HYBRID_LOG(V_ERROR) << "Microphone health check failed: " << result->error;
-            return false;
-        }
-        HYBRID_LOG(V_INFO) << "Microphone health check: status=" << result->status
-                           << " bad_channels=" << (result->bad_channels.empty() ? "none" : result->bad_channels);
-        for (const auto &channel : result->channels)
-        {
-            HYBRID_LOG(V_INFO) << "  " << channel.channel << " mean=" << channel.mean
-                               << " std=" << channel.std_dev
-                               << (channel.bad ? (" bad=" + channel.reason) : "");
-        }
-        return true;
-    }
-    catch (const std::exception &e)
-    {
-        return fail(std::string("exception: ") + e.what());
-    }
+    return true;
 }
 
 void beamedge::HybridBeamformer::SetResultCallback(std::function<void(BeamformerResultMeta &&)> callback)
@@ -292,7 +168,7 @@ void beamedge::HybridBeamformer::SetResultCallback(std::function<void(Beamformer
 
 void beamedge::HybridBeamformer::SetScanCallback(std::function<void(ScanResult &&)> callback)
 {
-    this->scan_callback_ = std::move(callback);
+    this->scan_worker_.SetCallback(std::move(callback));
 }
 
 void beamedge::HybridBeamformer::SetInferenceCallback(std::function<void(InferenceResultMeta &&)> callback)
@@ -368,18 +244,12 @@ void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
     {
         this->bf_irq.store(false);
         this->bf_read_reset.store(true);
-        {
-            std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
-            this->pending_fir_job.reset();
-        }
+        this->fir_worker_.Clear();
         {
             std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
             this->array_signals.clear();
         }
-        {
-            std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
-            this->scan_snapshot.reset();
-        }
+        this->scan_worker_.ClearSnapshot();
         {
             std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
         }
@@ -388,10 +258,7 @@ void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
             std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
         }
         this->power_cv.notify_all();
-        {
-            std::lock_guard<std::mutex> lock(this->mut_scan_wait); /* LOCK */
-        }
-        this->scan_cv.notify_all();
+        this->scan_worker_.Wake();
         if (this->system_run.load())
             this->SuspendFpgaForIdle();
         return;
@@ -404,10 +271,7 @@ void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
         std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
     }
     this->power_cv.notify_all();
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_wait); /* LOCK */
-    }
-    this->scan_cv.notify_all();
+    this->scan_worker_.Wake();
 }
 
 double beamedge::HybridBeamformer::HardwareSamplingFrequency()
@@ -479,40 +343,36 @@ uint32_t beamedge::HybridBeamformer::InferenceTensorLength() const
 
 void beamedge::HybridBeamformer::ScanSwitch(bool enable)
 {
-    this->scan_enable.store(enable);
-    this->scan_cv.notify_all();
+    this->scan_worker_.SetEnabled(enable);
 }
 
 bool beamedge::HybridBeamformer::ScanSwitch() const
 {
-    return this->scan_enable.load();
+    return this->scan_worker_.IsEnabled();
 }
 
 bool beamedge::HybridBeamformer::SetScanEnabled(bool enable, const beamedge::HybridBeamformerConfig &config)
 {
     if (enable)
     {
-        this->scan_enable.store(true);
+        this->scan_worker_.SetEnabled(true);
         if (!this->system_run.load())
         {
             if (!this->StartEngine(config, false))
             {
-                this->scan_enable.store(false);
+                this->scan_worker_.SetEnabled(false);
                 return false;
             }
         }
         else
         {
-            this->scan_cv.notify_all();
+            this->scan_worker_.Notify();
         }
         return true;
     }
-    this->scan_enable.store(false);
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
-        this->scan_snapshot.reset();
-    }
-    this->scan_cv.notify_all();
+    this->scan_worker_.SetEnabled(false);
+    this->scan_worker_.ClearSnapshot();
+    this->scan_worker_.Notify();
     if (!this->bf_enable.load() && this->system_run.load())
         return this->stop();
     return true;
@@ -538,7 +398,7 @@ bool beamedge::HybridBeamformer::SetBeamformerEnabled(bool enable, const beamedg
         std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
     }
     this->power_cv.notify_all();
-    if (!this->scan_enable.load() && this->system_run.load())
+    if (!this->scan_worker_.IsEnabled() && this->system_run.load())
         return this->stop();
     return true;
 }
@@ -603,48 +463,7 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
 {
     PARAM_CHECK(this->CheckScanningConfigValid(config, nullptr), "hybrid", "Invalid scan options.");
     PARAM_CHECK(std::isfinite(wave_velocity) && wave_velocity > 0.0, "hybrid", "Invalid wave velocity.");
-    bool changed = false;
-    bool weights_changed = false;
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
-        if (config.points_in_hemisphere != this->scan_points_in_hemisphere ||
-            config.alt_min != this->scan_alt_min ||
-            wave_velocity != this->scan_wave_velocity)
-        {
-            this->scan_points_in_hemisphere = config.points_in_hemisphere;
-            this->scan_alt_min = config.alt_min;
-            beamedge::FibonacciGrid(this->scan_points_in_hemisphere,
-                                    this->scan_alt_min,
-                                    &this->scan_alt,
-                                    &this->scan_az);
-            this->scan_wave_velocity = wave_velocity;
-            changed = true;
-            weights_changed = true;
-        }
-        if (config.taper_type != this->scan_taper_type ||
-            config.taper_sidelobe_db != this->scan_taper_sidelobe_db)
-        {
-            this->scan_taper_type = config.taper_type;
-            this->scan_taper_sidelobe_db = config.taper_sidelobe_db;
-            changed = true;
-            weights_changed = true;
-        }
-        if (config.weighting != this->scan_weighting)
-        {
-            /* Frequency weighting multiplies per-bin powers at read time, so the
-             * cached CBF scan weights/plan stay valid. */
-            this->scan_weighting = config.weighting;
-            changed = true;
-        }
-    }
-    if (changed)
-    {
-        this->scan_options_generation.fetch_add(1);
-        if (weights_changed)
-            this->scan_options_changed.store(true);
-        this->scan_cv.notify_all();
-    }
-    return true;
+    return this->scan_worker_.SetOptions(config, wave_velocity);
 }
 
 #define CHECK_AND_RETURN(VAL, STR)        \
@@ -660,23 +479,7 @@ bool beamedge::HybridBeamformer::ScanOptions(const ScanningConfig &config, doubl
 
 bool beamedge::HybridBeamformer::CheckScanningConfigValid(const ScanningConfig &config, std::string *info) const
 {
-    bool retval = true;
-    retval &= config.points_in_hemisphere > 0 && config.points_in_hemisphere <= MAX_SCANNING_POINTS_IN_HALF;
-    CHECK_AND_RETURN(retval, "points_in_hemisphere must be in [1, MAX_SCANNING_POINTS_IN_HALF]");
-    retval &= std::isfinite(config.alt_min) &&
-              config.alt_min >= MIN_SCANNING_ALTITUDE_DEG && config.alt_min <= 90.0;
-    CHECK_AND_RETURN(retval, "alt_min must be finite, >= 1.0 deg and <= 90.0 deg");
-    retval &= (config.taper_type == ScanTaperType::NONE || config.taper_type == ScanTaperType::CHEBYSHEV);
-    CHECK_AND_RETURN(retval, "invalid scan taper type");
-    retval &= std::isfinite(config.taper_sidelobe_db) &&
-              config.taper_sidelobe_db >= MIN_SCAN_TAPER_SIDELOBE_DB &&
-              config.taper_sidelobe_db <= MAX_SCAN_TAPER_SIDELOBE_DB;
-    CHECK_AND_RETURN(retval, "invalid scan taper sidelobe level (valid: [10, 80] dB)");
-    retval &= (config.weighting == ScanWeighting::Z ||
-               config.weighting == ScanWeighting::A ||
-               config.weighting == ScanWeighting::B);
-    CHECK_AND_RETURN(retval, "invalid scan weighting (valid: Z, A, B)");
-    return retval;
+    return this->scan_worker_.CheckConfigValid(config, info);
 }
 
 bool beamedge::HybridBeamformer::CheckConfigValid(const beamedge::HybridBeamformerConfig &config, std::string *info) const
@@ -1066,9 +869,10 @@ bool beamedge::HybridBeamformer::StartEngine(const beamedge::HybridBeamformerCon
     this->threads.emplace_back([this]()
                                { this->thread_algorithm(); });
     this->threads.emplace_back([this]()
-                               { this->thread_fir(); });
+                               { this->fir_worker_.Run(); });
     this->threads.emplace_back([this]()
-                               { this->thread_scan(); });
+                               { this->scan_worker_.Run(this->bf.get(), this->system_run, this->bf_enable, [this]()
+                                                        { return this->HasActiveConsumer(); }); });
     this->threads.emplace_back([this]()
                                { this->thread_inference(); });
     this->threads.emplace_back([this]()
@@ -1095,18 +899,12 @@ bool beamedge::HybridBeamformer::stop()
         std::lock_guard<std::mutex> lock(this->mut_dma); /* LOCK */
     }
     this->bf_cv.notify_all();
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_wait); /* LOCK */
-    }
-    this->scan_cv.notify_all();
+    this->scan_worker_.Wake();
     {
         std::lock_guard<std::mutex> lock(this->mut_inference_wait); /* LOCK */
     }
     this->inference_cv.notify_all();
-    {
-        std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
-    }
-    this->fir_cv.notify_all();
+    this->fir_worker_.Notify();
     {
         std::lock_guard<std::mutex> lock(this->mut_power); /* LOCK */
     }
@@ -1118,10 +916,7 @@ bool beamedge::HybridBeamformer::stop()
             f.join();
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
-        this->scan_snapshot.reset();
-    }
+    this->scan_worker_.ResetAfterStop();
     {
         std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
         this->array_signals.clear();
@@ -1130,14 +925,9 @@ bool beamedge::HybridBeamformer::stop()
         std::lock_guard<std::mutex> lock(this->mut_inference_wait); /* LOCK */
         this->inference_pending = false;
     }
-    {
-        std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
-        this->pending_fir_job.reset();
-    }
+    this->fir_worker_.Clear();
     this->bf_irq.store(false);
     this->bf_read_reset.store(false);
-    this->scan_options_changed.store(false);
-    this->scan_options_initialized.store(false);
     this->dma_current_desc.store(0xFFFFFFFF);
     this->threads.clear();
     try
@@ -1153,128 +943,6 @@ bool beamedge::HybridBeamformer::stop()
 }
 
 /* ------------------------------------------ Thread Control ----------------------------------------- */
-
-void beamedge::HybridBeamformer::thread_scan()
-{
-    beamedge::ScanResult scan_result;
-    std::shared_ptr<const beamedge::ScanFrameSnapshot> scan_frame;
-    std::vector<double> alt, az, _scan_result;
-    double wave_velocity = 0.0, power_range = 0.0, alt_min = 0.0;
-    ScanTaperType taper_type = DEFAULT_SCAN_TAPER_TYPE;
-    double taper_sidelobe_db = DEFAULT_SCAN_TAPER_SIDELOBE_DB;
-    ScanWeighting weighting = DEFAULT_SCAN_WEIGHTING;
-    int points_in_hemisphere = 0;
-    size_t points_count = 0;
-    uint16_t normalized_power = 0;
-    uint64_t last_generation = 0, last_options_generation = 0, options_generation = 0, snapshot_generation = 0;
-    bool calculate_status = false;
-    bool options_loaded = false;
-    while (this->system_run.load())
-    {
-        {
-            std::unique_lock<std::mutex> lock(this->mut_scan_wait); /* LOCK */
-            this->scan_cv.wait(
-                lock,
-                [this, last_generation, last_options_generation, options_loaded]()
-                {
-                    return !this->system_run.load() ||
-                           (this->scan_enable.load() && this->HasActiveConsumer() &&
-                            (!options_loaded || this->scan_options_generation.load() != last_options_generation ||
-                             !this->scan_options_initialized.load() || this->scan_generation.load() != last_generation));
-                });
-        }
-        if (!this->system_run.load())
-            break;
-        if (!this->scan_enable.load())
-            continue;
-        /* Sync options */
-        options_generation = this->scan_options_generation.load();
-        if (!options_loaded || options_generation != last_options_generation || !this->scan_options_initialized.load())
-        {
-            std::lock_guard<std::mutex> lock(this->mut_scan_opt); /* LOCK */
-            alt = this->scan_alt;
-            az = this->scan_az;
-            wave_velocity = this->scan_wave_velocity;
-            taper_type = this->scan_taper_type;
-            taper_sidelobe_db = this->scan_taper_sidelobe_db;
-            weighting = this->scan_weighting;
-            points_in_hemisphere = this->scan_points_in_hemisphere;
-            alt_min = this->scan_alt_min;
-            this->scan_options_initialized.store(true);
-            options_loaded = true;
-        }
-        last_options_generation = options_generation;
-        const bool regenerate = this->scan_options_changed.load();
-        /* Use the scan frame snapshot captured by the algorithm thread. */
-        {
-            std::lock_guard<std::mutex> lock(this->mut_scan_snapshot); /* LOCK */
-            if (!this->scan_snapshot)
-            {
-                last_generation = this->scan_generation.load();
-                continue;
-            }
-            scan_frame = this->scan_snapshot;
-            snapshot_generation = this->scan_generation.load();
-        }
-        /* Calculate scan power (lock-free, uses the consistent snapshot) */
-        try
-        {
-            calculate_status = this->bf->ScanForPositionPower(&_scan_result,
-                                                              &scan_result.max_power_db,
-                                                              &scan_result.min_power_db,
-                                                              alt,
-                                                              az,
-                                                              wave_velocity,
-                                                              taper_type,
-                                                              taper_sidelobe_db,
-                                                              weighting,
-                                                              regenerate,
-                                                              true,
-                                                              this->bf_enable.load(),
-                                                              *scan_frame);
-        }
-        catch (const std::exception &e)
-        {
-            HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_scan] " << e.what();
-            calculate_status = false;
-        }
-        last_generation = snapshot_generation;
-        if (!calculate_status)
-            continue; /* If calculation failed, skip this loop */
-        if (regenerate && this->scan_options_generation.load() == options_generation)
-            this->scan_options_changed.store(false);
-        points_count = _scan_result.size();
-        scan_result.scan_result.resize(points_count);
-        power_range = scan_result.max_power_db - scan_result.min_power_db;
-        for (size_t i = 0; i < points_count; i++)
-        {
-            normalized_power = 0;
-            if (power_range > 1e-12)
-            {
-                double scaled_power = (_scan_result[i] - scan_result.min_power_db) / power_range * 65535.0;
-                if (scaled_power < 0.0)
-                    scaled_power = 0.0;
-                else if (scaled_power > 65535.0)
-                    scaled_power = 65535.0;
-                normalized_power = static_cast<uint16_t>(scaled_power);
-            }
-            scan_result.scan_result[i] = normalized_power; /* Convert to uint16_t safely */
-        }
-        scan_result.points_in_hemisphere = points_in_hemisphere;
-        scan_result.alt_min = alt_min;
-        /* Deliver to the registered consumer (none: drop the frame). */
-        if (this->scan_callback_)
-        {
-            try
-            {
-                this->scan_callback_(std::move(scan_result));
-            }
-            catch (...)
-            {
-            }
-        }
-    }
-}
 
 void beamedge::HybridBeamformer::thread_inference()
 {
@@ -1639,7 +1307,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
             std::lock_guard<std::mutex> lock(this->mut_alg); /* LOCK */
             /* Step 1: Push data to Beam forming algorithm (channel buffers are moved in) */
             this->bf->InputSignal(std::move(signal));
-            const bool scan_active = this->scan_enable.load() && this->HasActiveConsumer();
+            const bool scan_active = this->scan_worker_.IsEnabled() && this->HasActiveConsumer();
             const bool bf_active = this->bf_enable.load();
             /* Scan CBF and no_bf pass-through can use spectra without covariance; adaptive BF needs covariance. */
             const bool need_covariance = bf_active && !bypass_beamforming;
@@ -1662,7 +1330,6 @@ void beamedge::HybridBeamformer::thread_algorithm()
                 if (scan_snapshot_limiter.Allow())
                 {
                     auto frame = std::make_shared<beamedge::ScanFrameSnapshot>();
-                    std::lock_guard<std::mutex> snapshot_lock(this->mut_scan_snapshot); /* LOCK */
                     if (!pending_scan_spectra.empty() &&
                         this->bf->SnapshotScanCovariance(&frame->covariance,
                                                          this->bf_freq__lo,
@@ -1671,14 +1338,12 @@ void beamedge::HybridBeamformer::thread_algorithm()
                     {
                         frame->spectra = std::move(pending_scan_spectra);
                         pending_scan_spectra.clear();
-                        this->scan_snapshot = std::move(frame);
-                        this->scan_generation.fetch_add(1);
+                        this->scan_worker_.PublishSnapshot(std::move(frame));
                     }
                     else
                     {
-                        this->scan_snapshot.reset();
+                        this->scan_worker_.PublishSnapshot(std::shared_ptr<const beamedge::ScanFrameSnapshot>());
                     }
-                    this->scan_cv.notify_all();
                 }
             }
             else
@@ -1693,14 +1358,10 @@ void beamedge::HybridBeamformer::thread_algorithm()
                 /* Step 3: Calculate beamforming */
                 this->bf->CalculateBeamforming();
                 /* Step 4: Snapshot the expected response; FIR solving and upload run asynchronously. */
-                auto job = std::make_shared<FirJob>();
-                this->bf->GetFIRExpectedFrequencyResponse(&job->response, true);
-                job->fs = this->hw_fs.load();
-                {
-                    std::lock_guard<std::mutex> lock(this->mut_fir); /* LOCK */
-                    this->pending_fir_job = std::move(job);
-                }
-                this->fir_cv.notify_one();
+                beamedge::FirWorker::Job job;
+                this->bf->GetFIRExpectedFrequencyResponse(&job.response, true);
+                job.fs = this->hw_fs.load();
+                this->fir_worker_.Push(std::move(job));
             }
         }
         catch (const std::exception &e)
@@ -1711,52 +1372,40 @@ void beamedge::HybridBeamformer::thread_algorithm()
     }
 }
 
-void beamedge::HybridBeamformer::thread_fir()
+void beamedge::HybridBeamformer::ProcessFirJob(const FirWorker::Job &job)
 {
+    if (!this->bf_enable.load() || !this->HasActiveConsumer())
+        return;
     std::vector<std::vector<double>> fir_coefficients; /* Coefficient of FIR filter bank, [channel][point] */
 #if BEAMEDGE_DEBUG
     int debug_file_group = 0;
 #endif
-    while (true)
+    try
     {
-        std::shared_ptr<FirJob> job;
-        {
-            std::unique_lock<std::mutex> lock(this->mut_fir); /* LOCK */
-            this->fir_cv.wait(lock, [this]()
-                              { return !this->system_run.load() || this->pending_fir_job != nullptr; });
-            if (!this->system_run.load())
-                break;
-            job = std::move(this->pending_fir_job);
-        }
-        if (!this->bf_enable.load() || !this->HasActiveConsumer())
-            continue;
-        try
-        {
-            RUNTIME_CHECK(this->bf->SolveFIRCoefficientsFromResponse(job->response, job->fs, &fir_coefficients),
-                          "hybrid_bf", " FIR coefficient solve failed.");
-            const double max_abs = this->bf->MaxAbsoluteFIRCoefficient();
-            if (!this->system_run.load() || !this->bf_enable.load() || !this->HasActiveConsumer())
-                continue;
+        RUNTIME_CHECK(this->bf->SolveFIRCoefficientsFromResponse(job.response, job.fs, &fir_coefficients),
+                      "hybrid_bf", " FIR coefficient solve failed.");
+        const double max_abs = this->bf->MaxAbsoluteFIRCoefficient();
+        if (!this->system_run.load() || !this->bf_enable.load() || !this->HasActiveConsumer())
+            return;
 #if BEAMEDGE_DEBUG
-            printf("[debug] max FIR coefficient = %.8f\n", max_abs);
-            debug_file_group++;
-            if (debug_file_group >= DEBUG_DATA_GROUP_COUNT)
-                debug_file_group = 0;
+        printf("[debug] max FIR coefficient = %.8f\n", max_abs);
+        debug_file_group++;
+        if (debug_file_group >= DEBUG_DATA_GROUP_COUNT)
+            debug_file_group = 0;
 #endif
-            {
-                std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
-                if (!this->system_run.load() || !this->bf_enable.load() ||
-                    !this->HasActiveConsumer() || this->fpga_idle_suspended.load())
-                    continue;
-                auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
-                                                                       &fir_coefficients,
-                                                                       max_abs);
-                RUNTIME_CHECK(status, "hybrid_bf", " FPGA operation failed.");
-            }
-        }
-        catch (const std::exception &e)
         {
-            HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_fir] " << e.what();
+            std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+            if (!this->system_run.load() || !this->bf_enable.load() ||
+                !this->HasActiveConsumer() || this->fpga_idle_suspended.load())
+                return;
+            auto status = beamedge::FPGA_API__FIR__SetCoefficients(this->controller.get(),
+                                                                   &fir_coefficients,
+                                                                   max_abs);
+            RUNTIME_CHECK(status, "hybrid_bf", " FPGA operation failed.");
         }
+    }
+    catch (const std::exception &e)
+    {
+        HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_fir] " << e.what();
     }
 }

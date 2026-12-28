@@ -11,8 +11,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "hybrid/fir_worker.h"
 #include "hybrid/hybrid_bf_config.h"
 #include "hybrid/mic_health.h"
+#include "hybrid/scan_worker.h"
 #include "fpga/fpga_data_conversion.h"
 
 namespace spdlog
@@ -78,7 +80,6 @@ namespace beamedge
         std::shared_ptr<spdlog::logger> hybrid_logger;
 
         struct FpgaState; /* DMA descriptors/config, defined in hybrid_bf.cpp */
-        struct FirJob;    /* Latest expected frequency response for the FIR worker, defined in hybrid_bf.cpp */
 
         bool config_done;
         std::vector<std::thread> threads;              /* Beam former threads */
@@ -115,20 +116,8 @@ namespace beamedge
         std::condition_variable inference_cv;
         bool inference_pending = false; /* protected by mut_inference_wait */
 
-        /* Scan */
-        std::mutex mut_scan_opt;                                /* Scan mutex lock */
-        std::vector<double> scan_alt, scan_az;                  /* controlled by mut_scan_opt */
-        int scan_points_in_hemisphere;                          /* controlled by mut_scan_opt */
-        double scan_wave_velocity, scan_alt_min;                /* controlled by mut_scan_opt */
-        ScanTaperType scan_taper_type;                          /* controlled by mut_scan_opt */
-        double scan_taper_sidelobe_db;                          /* controlled by mut_scan_opt */
-        ScanWeighting scan_weighting;                           /* controlled by mut_scan_opt */
-        std::atomic<uint64_t> scan_generation{0};               /* incremented when a new scan frame snapshot is ready (average at most SCAN_MAX_RATE_HZ per second) */
-        std::atomic<uint64_t> scan_options_generation{0};       /* incremented when points/alt_min/wave velocity change */
-        std::mutex mut_scan_snapshot;                           /* protects scan_snapshot */
-        std::shared_ptr<const ScanFrameSnapshot> scan_snapshot; /* published scan frame for the scan thread */
-        std::mutex mut_scan_wait;                               /* Scan wait mutex [controlled by scan_cv] */
-        std::condition_variable scan_cv;                        /* Scan condition var, controlled by mut_scan_wait */
+        /* Scan worker state, options and snapshot handoff. */
+        ScanWorker scan_worker_;
 
         /* Circular buffer interrupt */
         std::mutex mut_queue;                           /* Array signal queue mutex */
@@ -137,11 +126,6 @@ namespace beamedge
         std::mutex mut_alg;                             /* Algorithm mutex lock (bf/fir/hw_fs) */
         std::unique_ptr<BeamFormingEngine> bf;          /* Beam forming engine, [controlled by mut_alg] (can be only used in thread_algorithm) */
         std::shared_ptr<ThreadPool> shared_thread_pool; /* One pool for all bf/scan/fir/array parallel work, oversubscribed to 2 x core count */
-
-        /* FIR solve/upload runs asynchronously from weight calculation (latest job wins). */
-        std::mutex mut_fir;                            /* Protects pending_fir_job */
-        std::condition_variable fir_cv;                /* FIR worker wake condition [controlled by mut_fir] */
-        std::shared_ptr<FirJob> pending_fir_job;       /* Latest unsolved response job [protected by mut_fir] */
 
         /* Idle gating when no network consumer is attached. */
         std::mutex mut_power;                          /* Protects idle wait predicates */
@@ -177,13 +161,11 @@ namespace beamedge
         std::atomic<int> power_scan_max_hz{SCAN_MAX_RATE_HZ};
         std::atomic<int> power_inference_max_hz{INFERENCE_MAX_RATE_HZ};
         std::atomic<uint32_t> cbuf_queue_size;             /* MAX size of circular buffer queue */
-        std::atomic<bool> scan_enable{false};              /* Scan enable flag */
-        std::atomic<bool> scan_options_changed{false};     /* Scan weight-affecting options changed flag */
-        std::atomic<bool> scan_options_initialized{false}; /* Scan options initialized flag */
+        /* FIR solve/upload runs asynchronously from weight calculation (latest job wins). */
+        FirWorker fir_worker_;
 
         /* Optional consumers; set before run() and left unchanged while running. */
         std::function<void(BeamformerResultMeta &&)> result_callback_;
-        std::function<void(ScanResult &&)> scan_callback_;
         std::function<void(InferenceResultMeta &&)> inference_callback_;
         std::function<bool()> consumer_gate_; /* optional: skip a frame when false */
 
@@ -217,11 +199,8 @@ namespace beamedge
         /** @brief Pop the array signal queue, do beam forming, and publish FIR response jobs. */
         void thread_algorithm();
 
-        /** @brief Solve FIR coefficients and issue them to the FPGA independently of weight calculation. */
-        void thread_fir();
-
-        /** @brief Get the covariance snapshot and do scan power calculation. */
-        void thread_scan();
+        /** @brief Process one FIR solve/upload job in the FIR worker. */
+        void ProcessFirJob(const FirWorker::Job &job);
 
         /** @brief Run model inference when woken by the BF result thread. */
         void thread_inference();
