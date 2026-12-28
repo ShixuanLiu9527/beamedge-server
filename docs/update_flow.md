@@ -9,7 +9,7 @@ Exact frame layouts and command schemas are defined in
 
 | Flow | Transport | What changes | When effective |
 | :--- | :--- | :--- | :--- |
-| Server upgrade/downgrade | Port `8081` (data) + `8080` (control) | `server`, `version.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `scripts/runtime/beamedge_power_mode.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, and a partial `configs/array_config.json` (package `format`/`info`, preserved `array` geometry) (and `configs/hardware/fpga_config.json` in force mode; in systemd mode `/etc/systemd/system/beamedge-server.service` is refreshed when its content changes) | Immediately (server restarts) |
+| Server upgrade/downgrade | Port `8081` (data) + `8080` (control) | `server`, `version.json`, updater files (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `scripts/runtime/beamedge_power_mode.sh`, `scripts/runtime/beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, and a partial `configs/array_config.json` (package `format`/`info`, preserved `array` geometry) (and `configs/hardware/fpga_config.json` in force mode; in systemd mode `/etc/systemd/system/beamedge-server.service` is refreshed when its content changes) | Immediately (server restarts) |
 | Model update | Port `8080` control + `MODEL_DATA` | Configured RKNN model file | After server restart |
 | Array / FIR config update | Port `8080` control | `configs/array_config.json`, `configs/fir_config.json` (`length`) | After server restart |
 
@@ -96,6 +96,7 @@ The helper and script verify all of the following:
    `beamedge/scripts/update/beamedge-update-tool`,
    `beamedge/scripts/runtime/run_server.sh`,
    `beamedge/scripts/runtime/beamedge_power_mode.sh`,
+   `beamedge/scripts/runtime/beamedge_fpga_standby.sh`,
    `beamedge/scripts/setup/beamedge-server.service.template`,
    `beamedge/xdma.ko`, plus files under `beamedge/fftw3/` and
    `beamedge/rknpu2/` exist.
@@ -147,14 +148,14 @@ manual starts use `setsid`/`nohup`. The apply helper:
    files `beamedge/scripts/update/apply_update.sh` and
    `beamedge/scripts/update/beamedge-update-tool`,
    `beamedge/scripts/runtime/run_server.sh`, `run_updater.sh`,
-   `beamedge_power_mode.sh`,
+   `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`,
    `beamedge/scripts/setup/beamedge-server.service.template`,
    `beamedge-updater.service.template`, `xdma.ko`, `beamedge/fftw3/` and
    `beamedge/rknpu2/` from the package and, in force mode, also
    `beamedge/configs/hardware/fpga_config.json`. It prepares the merged
    `array_config.json` and backs up the current binaries, scripts, configs,
    libraries and changed service units into `.update/backup-<timestamp>-<from_version>.bak/`.
-   The extracted `run_server.sh`/`run_updater.sh`/`beamedge_power_mode.sh` are checked with `bash -n`,
+   The extracted `run_server.sh`/`run_updater.sh`/`beamedge_power_mode.sh`/`beamedge_fpga_standby.sh` are checked with `bash -n`,
    the helper and updater binary are checked by running `--help`, and both
    service templates are checked by rendering them.
 4. Stops both the server and updater services/processes.
@@ -302,19 +303,21 @@ range (`fir_length`, `fir_min_length`, `fir_max_length`).
 
 | Path | Purpose |
 | :--- | :--- |
-| `configs/server_config.json` | Control `port`, `update-port`, `update-token` |
+| `configs/server_config.json` | Control `port`, `update-port`, `update-token`, `standby-min-interval-sec` |
 | `configs/hardware/fpga_config.json` | Hardware-linked config checked during updates |
 | `configs/array_config.json` | Runtime-updatable array geometry |
 | `configs/fir_config.json` | Runtime-updatable FIR filter length (power of two) |
 | `configs/rknn_config.json` | Model path for model updates |
 | `server/update/updater_main.cpp` | Standalone updater process (`beamedge-updater`) entry point |
 | `server/update/update_manager.*` | Upload staging, resume, state machine |
-| `server/update/update_server.*` | Port `8081` update control + upload protocol server |
+| `server/update/update_server.*` | Port `8081` update control + upload + FPGA standby protocol server |
+| `server/update/fpga_standby_manager.*` | Asynchronous FPGA standby state machine and 60 s standby-entry interval guard |
 | `server/update/sha256.*` | SHA-256 implementation |
 | `server/server_core.cpp` | Beamforming server control commands (port 8080) |
 | `scripts/runtime/update/apply_update.sh` | Verification and apply/rollback orchestration for server + updater |
 | `scripts/runtime/runtime/run_updater.sh` | Manual/systemd updater startup script |
 | `scripts/runtime/runtime/beamedge_power_mode.sh` | Board low-power / developer service profile script |
+| `scripts/runtime/runtime/beamedge_fpga_standby.sh` | Low-level FPGA standby enter/exit, PCIe rescan and server-restart helper |
 | `tools/update-tool/` | C++ helper split into CLI/package/file/version/state modules (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`, `get-update-port`); shared `tools/common/arg_parser.*` |
 | `beamedge/version.json` | Release metadata in the package |
 | `beamedge/update_state.json` | Persistent update state on the board |

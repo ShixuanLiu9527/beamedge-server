@@ -160,7 +160,7 @@
 | `read_algorithm_parameters` | `{}` | 读取当前算法参数 |
 | `enable_scan` | `{"points":"70","alt_min":"15.0"}` | 配置并开启 CBF 扫描帧推送 |
 | `disable_scan` | `{}` | 关闭扫描帧推送 |
-| `set_power_mode` | `{"mode":"balanced"}` | 设置运行期功耗模式: `performance`, `balanced` 或 `low_power` |
+| `set_power_mode` | `{"mode":"balanced"}` | 选择运行模式性能档位: `performance`, `balanced` 或 `low_power` |
 | `get_status` | `{}` | 运行/扫描/推理/功耗/升级状态 |
 | `get_array_config` | `{}` | 返回已保存的 `array_config.json` (`params.array_config`) |
 | `set_array_config` | `{"array_config":{...}}` | 校验并持久化 `configs/array_config.json` |
@@ -248,7 +248,7 @@
 | `scan_taper_sidelobe_level_db` | Chebyshev 扫描加权目标旁瓣衰减 (dB) |
 | `scan_weighting` | 扫描 SPL 频率计权: `"Z"` (不记权), `"A"` 或 `"B"` |
 | `scan_enabled` | 扫描推送开启时为 `"1"`, 否则 `"0"`; 与 `running` 相互独立 |
-| `power_mode` | 当前运行期功耗模式: `performance`, `balanced` 或 `low_power` |
+| `power_mode` | 当前运行模式性能档位: `performance`, `balanced` 或 `low_power` |
 | `power_cbuf_poll_hz` | CBUF/算法轮询频率上限 (Hz) |
 | `power_scan_max_hz` | 扫描更新频率上限 (Hz) |
 | `power_inference_max_hz` | 推理触发频率上限 (Hz) |
@@ -409,7 +409,7 @@
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率受当前功耗模式限制 (`performance` 60Hz, `balanced` 30Hz, `low_power` 10Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
+使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率受当前运行模式扫描速率限制 (`performance` 60Hz, `balanced` 30Hz, `low_power` 10Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
 
 ##### `disable_scan`
 
@@ -430,9 +430,9 @@
 
 | 字段 | 值 | 说明 |
 | :--- | :--- | :--- |
-| `mode` | string | 已生效的功耗模式 |
+| `mode` | string | 已生效的运行模式档位 |
 
-选择运行期功耗模式, 控制 CBUF/算法轮询、扫描更新上限和推理触发上限. 无需重启服务器即可生效; 服务器重启后恢复为 `performance`. 所有模式下 DMA descriptor 轮询保持 DMA package 更新频率的 3 倍, 避免丢帧. 没有控制客户端连接时仍生效现有的空闲挂起和 FPGA 低功耗状态. 错误: `3` 缺少或非法模式.
+选择运行模式性能档位, 控制 CBUF/算法轮询、扫描更新上限和推理触发上限. 这些档位只调整运行中的 worker 速率, FPGA 仍保持供电和运行, 不属于第 14 节的待机模式. 无需重启服务器即可生效; 服务器重启后恢复为 `performance`. 所有档位下 DMA descriptor 轮询保持 DMA package 更新频率的 3 倍, 避免丢帧. 没有控制客户端连接时仍生效现有的空闲挂起和 FPGA 低功耗状态. 错误: `3` 缺少或非法模式.
 
 #### 4.6.4 持久化配置命令
 
@@ -572,7 +572,7 @@ spl_dB = min_power_mdb / 1000
 - 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算, 并使用 `enable_scan` 选择的频率计权 (`Z` 不记权, `A` 或 `B`); 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
 - 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
-- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率受当前功耗模式扫描速率限制 (不超过 `SCAN_MAX_RATE_HZ`, 60 Hz).
+- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率受当前运行模式扫描速率限制 (不超过 `SCAN_MAX_RATE_HZ`, 60 Hz).
 
 ## 7. INFERENCE_DATA
 
@@ -644,12 +644,12 @@ mock server 支持核心控制命令和合成 BF/扫描数据, 不依赖 FPGA/RK
 - 独立进程 `beamedge-updater` 绑定 `0.0.0.0:<update-port>` (默认 `8081`, 由 `configs/server_config.json` 的 `update-port` 配置), 与 `server` 进程分离.
 - 只有 `update-port > 0` 且 `update-token` 非空时升级服务才启动.
 - 升级帧使用与第 2 节相同的 40 字节帧格式. 该端口入站帧最大 payload 为协议上限 `8388608` 字节.
-- 同一时间处理一个连接: 一个升级控制 `CONTROL_REQUEST`, 或从 `UPDATE_HELLO` 开始的上传会话.
-- 升级控制命令使用标准控制 JSON 信封 (第 4.1 节) 在 `8081` 通信; `CONTROL_RESPONSE` 回显 `request_id`. 端口 `8080` 不处理服务器升级命令.
+- 同一时间处理一个连接: 一个升级或 FPGA 待机控制 `CONTROL_REQUEST`, 或从 `UPDATE_HELLO` 开始的上传会话.
+- 升级和 FPGA 待机控制命令使用标准控制 JSON 信封 (第 4.1 节) 在 `8081` 通信; `CONTROL_RESPONSE` 回显 `request_id`. 端口 `8080` 不处理服务器升级和 FPGA 待机控制命令. FPGA 待机命令见第 14 节.
 
 ### 11.2 消息
 
-端口 `8081` 升级控制命令:
+端口 `8081` 升级控制命令 (同一监听端口也支持第 14 节的 FPGA 待机命令):
 
 | 命令 | params | 响应 params |
 | :--- | :--- | :--- |
@@ -714,7 +714,7 @@ bash ./scripts/update/apply_update.sh --verify \
 校验内容:
 
 - 已接收 tar 包的 SHA-256 与 `UPDATE_HELLO` 中的 `sha256` 一致.
-- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/runtime/beamedge_power_mode.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
+- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/runtime/beamedge_power_mode.sh`, `beamedge/scripts/runtime/beamedge_fpga_standby.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
 - `beamedge/version.json` 是合法 JSON, 包含可解析的 `version`, `arch` 为 `aarch64`, 以及 `kernel_vermagic`.
 - 已安装版本信息存在时, `kernel_vermagic` 与已安装值一致 (优先取已安装 `version.json`, 缺失时从已安装 `xdma.ko` 提取).
 - 只比较 `configs/hardware/fpga_config.json`: 板端文件和包内文件都按 JSON 解析后比较键值语义, 忽略空白, 换行, 缩进格式和对象 key 顺序. 这是唯一与硬件绑定的配置; 其他配置文件不校验, 也不会被替换, 但 `configs/array_config.json` 会在应用阶段部分更新: 替换包内 `beam_forming_array.format` 和 `beam_forming_array.info` 部分, 保留板端 `beam_forming_array.array` 阵列几何参数. 包内 array 配置必须包含合法的 `beam_forming_array.format`, `info` 和 `array`; 板端已存在 array 配置时必须包含 `beam_forming_array.array`. `fpga_config.json` 缺失, 非法或不一致会同时拒绝升级和降级; 如果 `update_prepare` 带 `force`, 则跳过该一致性比较, 包内配置会校验为合法 JSON 并在应用阶段安装.
@@ -723,7 +723,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - 再次校验升级包并持有 `.update/lock`, 同时校验新 updater 二进制 (`--help`) 和两个服务单元模板.
 - 如果 `beamedge-server.service` 或 `beamedge-updater.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 和 `/run/beamedge-updater.pid` 启停, 并通过 `run_server.sh` / `run_updater.sh` 重启.
-- 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
+- 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
 - 停止 server 和 updater, 原子替换两个二进制、脚本、运行时文件、配置和服务单元, 执行 `systemctl daemon-reload`, 启用 updater 服务, 然后启动 updater 和 server.
 - 最多等待 30 秒直到两个服务/PID 存活且控制端口与升级端口可建立 TCP 连接, 然后要求两个主 PID 在稳定窗口内保持不变并持续健康 (默认 5 秒, 可用 `BEAMEDGE_HEALTH_STABILITY_SECONDS` 调整), 用于捕获"先监听后崩溃"的程序.
 - force 模式下如果未枚举到 Xilinx PCIe 设备, 启动前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统.
@@ -832,6 +832,44 @@ bash ./scripts/update/apply_update.sh --verify \
 - `length` 必须是 2 的幂且位于 `[fir_min_length, fir_max_length]` 内; 默认硬件下合法值为 `16, 32, 64, 128, 256, 512`. 服务器启动加载 `fir_config.json` 时执行同样的校验.
 - 成功后服务端只修改 `length`, 保留其他字段, 原子写入 `configs/fir_config.json`, 不重启波束形成器, 返回 `length` 和 `"effective":"next_start"`.
 - 非法值返回错误 `3`.
+
+## 14. FPGA 待机模式 (端口 8081)
+
+待机模式与端口 `8080` 上 `set_power_mode` 选择的运行模式不同: `performance`, `balanced` 和 `low_power` 只是运行模式的性能档位, FPGA 仍保持供电和运行. 待机模式用于关闭 FPGA 及采样板电源.
+
+FPGA 电源由 GPIO0_A5 控制, 设备树将其暴露为 `/sys/class/leds/fpga-power/brightness` (`0` 关闭电源, 非零亮度打开电源). 因为 `beamedge-server` 持有 `/dev/xdma*` 设备, 断电前必须先停止服务器, 所以待机控制由常驻的 `beamedge-updater` 在 `8081` 端口提供, 而不是控制端口 `8080`. 帧格式和控制请求/响应信封与第 2 节和 4.1 节相同.
+
+### 14.1 命令
+
+| 命令 | params | 响应 params |
+| :--- | :--- | :--- |
+| `get_standby_status` | `{}` | 下方状态字段 (无需 token) |
+| `enter_standby` | `{"token":"<update-token>"}` | 下方状态字段 |
+| `exit_standby` | `{"token":"<update-token>"}` | 下方状态字段 |
+| `restart_fpga` | `{"token":"<update-token>"}` | 下方状态字段 |
+
+状态字段 (遵循 4.2 节, 数值均为十进制字符串):
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `state` | `running`, `standby`, `entering_standby`, `exiting_standby`, `restarting_fpga` 或 `error` |
+| `gpio` | 当前 `fpga-power/brightness` 状态: `1` (供电/运行), `0` (待机) 或 `unknown` |
+| `min_interval_sec` | 配置的两次进入待机最小间隔, 不会低于 `60` |
+| `next_standby_allowed_in_sec` | 距离下次允许 `enter_standby` 或 `restart_fpga` 的秒数; 允许时为 `0` |
+| `last_error` | 最近一次状态切换失败原因, 无错误时为空字符串 |
+| `updated_at` | 最近一次状态切换的 UTC ISO 时间 |
+
+### 14.2 行为
+
+- `enter_standby` 执行受控流程: 停止 `beamedge-server`, 卸载 `xdma`, 从 `/sys/bus/pci/devices` 移除 Xilinx PCIe endpoint, 然后将 fpga-power GPIO 拉低. 整个过程中 updater 继续在 `8081` 端口监听.
+- `exit_standby` 将 GPIO 拉高, 等待 FPGA 上电配置完成, 重新扫描 PCIe 以重新枚举 endpoint 并分配 BAR, 启动 `beamedge-server` (由其重新加载 `xdma`), 并等待 `/dev/xdma0_user` 和 `8080` 端口就绪.
+- `restart_fpga` 依次执行 `enter_standby` 和 `exit_standby` 流程.
+- 状态切换在 updater 后台异步执行. 命令立即返回, `state` 为 `entering_standby`, `exiting_standby` 或 `restarting_fpga`; 客户端轮询 `get_standby_status` 直到 `state` 变为 `running`, `standby` 或 `error`.
+- 已处于 `running` 时调用 `exit_standby`, 或已处于 `standby` 时调用 `enter_standby`, 直接返回 `ok:true`, 不启动状态切换.
+- 状态切换进行中再次发送待机命令返回错误 `5` (BUSY). token 缺失或错误返回错误 `7` (UNAUTHORIZED). 服务器升级进行中待机命令返回错误 `8` (UPDATING); 待机切换进行中 `update_prepare` 返回错误 `5`.
+- 两次进入待机 (`enter_standby` 或 `restart_fpga` 的进入待机阶段) 的最小间隔为 `60` 秒, 可通过 `configs/server_config.json` 的 `standby-min-interval-sec` 配置, 小于 `60` 的值会被提升为 `60`. 冷却期内请求进入待机/重启 FPGA 返回错误 `5`, 响应包含状态字段和 `retry_after_sec`. `enter_standby` 后可立即调用 `exit_standby` 返回运行模式; 下一次 `enter_standby`/`restart_fpga` 仍按上一次进入待机完成时间计算间隔.
+- 运行期待机控制要求板子启动时 FPGA 电源已能使能 (设备树 `fpga-power` 默认打开且 PCIe host 已枚举). 它不能恢复开机阶段已失败的 `rk-pcie` host 初始化; 该情况仍需重启板子.
+- 板端也可手动执行底层脚本 `sudo bash scripts/runtime/beamedge_fpga_standby.sh enter|exit|status`; `60` 秒冷却由 updater 协议管理器强制执行.
 
 ---
 

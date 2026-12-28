@@ -9,6 +9,7 @@
 #include <vector>
 #include "asio.hpp"
 #include "server/net/frame.h"
+#include "server/update/fpga_standby_manager.h"
 #include "server/update/update_manager.h"
 
 namespace spdlog
@@ -32,6 +33,7 @@ namespace beamedge
         public:
             UpdateServer(uint16_t port,
                          std::shared_ptr<UpdateManager> manager,
+                         std::shared_ptr<FpgaStandbyManager> standby_manager,
                          std::shared_ptr<spdlog::logger> logger);
             ~UpdateServer();
 
@@ -58,6 +60,7 @@ namespace beamedge
 
             uint16_t port_;
             std::shared_ptr<UpdateManager> manager_;
+            std::shared_ptr<FpgaStandbyManager> standby_manager_;
             std::shared_ptr<spdlog::logger> logger_;
             asio::io_context io_;
             Tcp::acceptor acceptor_;

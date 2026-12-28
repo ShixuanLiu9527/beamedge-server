@@ -89,7 +89,8 @@ beamedge/
     ├── runtime/
     │   ├── run_server.sh     # Server startup script
     │   ├── run_updater.sh    # Updater startup script
-    │   └── beamedge_power_mode.sh # Low-power / developer service profile
+    │   ├── beamedge_power_mode.sh # Low-power / developer service profile
+    │   └── beamedge_fpga_standby.sh # Runtime FPGA standby enter/exit/rescan helper
     ├── setup/
     │   ├── setup_all.sh      # One-key setup: static IP + DHCP + boot services
     │   ├── net_config.sh     # Static IP configuration

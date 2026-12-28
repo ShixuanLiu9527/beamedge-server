@@ -7,7 +7,7 @@
 
 | 流程 | 传输方式 | 修改内容 | 生效时间 |
 | :--- | :--- | :--- | :--- |
-| 服务器升级/降级 | `8081` 端口 (数据) + `8080` 端口 (控制) | `server`, `version.json`, updater 文件 (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `scripts/runtime/beamedge_power_mode.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, 以及部分更新的 `configs/array_config.json` (包内 `format`/`info`, 保留板端 `array` 几何) (force 模式还包括 `configs/hardware/fpga_config.json`; systemd 模式下内容变化时刷新 `/etc/systemd/system/beamedge-server.service`) | 立即生效 (服务器重启) |
+| 服务器升级/降级 | `8081` 端口 (数据) + `8080` 端口 (控制) | `server`, `version.json`, updater 文件 (`scripts/update/apply_update.sh`, `scripts/update/beamedge-update-tool`), `scripts/runtime/run_server.sh`, `scripts/runtime/beamedge_power_mode.sh`, `scripts/runtime/beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`, `rknpu2/`, 以及部分更新的 `configs/array_config.json` (包内 `format`/`info`, 保留板端 `array` 几何) (force 模式还包括 `configs/hardware/fpga_config.json`; systemd 模式下内容变化时刷新 `/etc/systemd/system/beamedge-server.service`) | 立即生效 (服务器重启) |
 | 模型更新 | `8080` 端口控制命令 + `MODEL_DATA` | 配置的 RKNN 模型文件 | 服务器重启后 |
 | 阵列/FIR 配置更新 | `8080` 端口控制命令 | `configs/array_config.json`, `configs/fir_config.json` (`length`) | 服务器重启后 |
 
@@ -85,6 +85,7 @@ bash ./scripts/update/apply_update.sh --verify \
    `beamedge/scripts/update/beamedge-update-tool`,
    `beamedge/scripts/runtime/run_server.sh`,
    `beamedge/scripts/runtime/beamedge_power_mode.sh`,
+   `beamedge/scripts/runtime/beamedge_fpga_standby.sh`,
    `beamedge/scripts/setup/beamedge-server.service.template`,
    `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
 3. **版本信息**: `beamedge/version.json` 是合法 JSON, 包含可解析的 `version`,
@@ -125,17 +126,17 @@ apply 脚本停止旧的 server 和 updater. 步骤:
      日志写入 `.update/server.log` / `.update/updater.log`.
 3. 从包中解压 `beamedge/server`, `beamedge/beamedge-updater`,
    `beamedge/version.json`, `beamedge/configs/array_config.json`, updater 文件、
-   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`、两个服务单元模板、
+   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`、两个服务单元模板、
    `xdma.ko`, `fftw3/` 和 `rknpu2/`; force 模式还会解压
    `beamedge/configs/hardware/fpga_config.json`. 合并生成目标 `array_config.json`.
    备份当前二进制、脚本、配置、库以及发生变化的服务单元到
    `.update/backup-<timestamp>-<from_version>.bak/`. 校验脚本语法、helper/updater
    的 `--help` 以及两个服务模板渲染结果. 当前正在执行的 apply 脚本后续操作使用备份目录中的 helper,
-   避免替换 helper 影响本次事务. 解压后校验 `run_server.sh`/`run_updater.sh`/`beamedge_power_mode.sh` 的 bash 语法和 helper
+   避免替换 helper 影响本次事务. 解压后校验 `run_server.sh`/`run_updater.sh`/`beamedge_power_mode.sh`/`beamedge_fpga_standby.sh` 的 bash 语法和 helper
    可执行, 并校验服务单元模板能正常渲染.
 4. 停止正在运行的 server 和 updater.
 5. 原子替换两个二进制、`beamedge/version.json`、updater 文件和脚本、
-   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `xdma.ko`, `fftw3/`,
+   `scripts/runtime/run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `beamedge_fpga_standby.sh`, `xdma.ko`, `fftw3/`,
    `rknpu2/` 和合并后的 `configs/array_config.json` (force 模式还包括
    `configs/hardware/fpga_config.json`; 文件先写到 `.update/` 下的临时文件再 `mv`,
    目录先完整复制到临时目录再替换).
@@ -261,19 +262,21 @@ apply 脚本停止旧的 server 和 updater. 步骤:
 
 | 路径 | 作用 |
 | :--- | :--- |
-| `configs/server_config.json` | 控制端口 `port`, 升级端口 `update-port`, `update-token` |
+| `configs/server_config.json` | 控制端口 `port`, 升级端口 `update-port`, `update-token`, `standby-min-interval-sec` |
 | `configs/hardware/fpga_config.json` | 升级时校验的硬件配置 |
 | `configs/array_config.json` | 可通过控制指令更新的阵列几何 |
 | `configs/fir_config.json` | 可通过控制指令更新的 FIR 长度 (2 的幂) |
 | `configs/rknn_config.json` | 模型更新使用的模型路径 |
 | `server/update/updater_main.cpp` | 独立升级进程 (`beamedge-updater`) 入口 |
 | `server/update/update_manager.*` | 上传暂存, 续传与状态机 |
-| `server/update/update_server.*` | `8081` 端口升级控制与上传协议服务 |
+| `server/update/update_server.*` | `8081` 端口升级控制, 上传与 FPGA 待机协议服务 |
+| `server/update/fpga_standby_manager.*` | FPGA 待机异步状态机与 60 秒进入待机间隔保护 |
 | `server/update/sha256.*` | SHA-256 实现 |
 | `server/server_core.cpp` | 波束形成服务器控制命令 (端口 8080) |
 | `scripts/runtime/update/apply_update.sh` | server + updater 校验, 安装与回滚编排脚本 |
 | `scripts/runtime/runtime/run_updater.sh` | 手动/systemd 升级服务启动脚本 |
 | `scripts/runtime/runtime/beamedge_power_mode.sh` | 板端低功耗 / 开发者服务配置脚本 |
+| `scripts/runtime/runtime/beamedge_fpga_standby.sh` | FPGA 待机进入/退出, PCIe 重扫与服务器重启底层脚本 |
 | `tools/update-tool/` | C++ 辅助工具, 拆分为 CLI/package/file/version/state 模块 (`verify-sha256`, `verify-package`, `merge-array-config`, `write-state`, `get-version`, `get-port`, `get-update-port`); 共享 `tools/common/arg_parser.*` |
 | `beamedge/version.json` | 发布包内的版本信息 |
 | `beamedge/update_state.json` | 板端持久化的升级状态 |

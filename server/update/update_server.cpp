@@ -73,9 +73,11 @@ namespace
 
 beamedge::update::UpdateServer::UpdateServer(uint16_t port,
                                              std::shared_ptr<UpdateManager> manager,
+                                             std::shared_ptr<FpgaStandbyManager> standby_manager,
                                              std::shared_ptr<spdlog::logger> logger)
     : port_(port),
       manager_(std::move(manager)),
+      standby_manager_(std::move(standby_manager)),
       logger_(std::move(logger)),
       acceptor_(this->io_)
 {
@@ -311,6 +313,49 @@ bool beamedge::update::UpdateServer::HandleControlRequest(Tcp::socket &socket,
                       this->manager_->StatusJson());
         return true;
     }
+    if (cmd == "get_standby_status")
+    {
+        if (!this->standby_manager_)
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::NOT_READY),
+                          "fpga standby manager unavailable", nlohmann::json::object());
+            return false;
+        }
+        const net::ControlResult result = this->standby_manager_->Status();
+        send_response(result.ok, cmd, result.error, result.info, result.params);
+        return result.ok;
+    }
+    if (cmd == "enter_standby" || cmd == "exit_standby" || cmd == "restart_fpga")
+    {
+        std::string token;
+        if (!GetString(params, "token", &token) || !this->manager_->CheckToken(token))
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::UNAUTHORIZED),
+                          "invalid update token", nlohmann::json::object());
+            return false;
+        }
+        if (!this->standby_manager_)
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::NOT_READY),
+                          "fpga standby manager unavailable", nlohmann::json::object());
+            return false;
+        }
+        if (this->manager_->IsActive())
+        {
+            send_response(false, cmd, static_cast<int>(ControlError::UPDATING),
+                          "server update is in progress", nlohmann::json::object());
+            return false;
+        }
+        net::ControlResult result;
+        if (cmd == "exit_standby")
+            result = this->standby_manager_->RequestExitStandby();
+        else if (cmd == "enter_standby")
+            result = this->standby_manager_->RequestEnterStandby();
+        else
+            result = this->standby_manager_->RequestRestartFpga();
+        send_response(result.ok, cmd, result.error, result.info, result.params);
+        return result.ok;
+    }
     if (cmd == "update_prepare" || cmd == "update_cancel")
     {
         std::string token;
@@ -323,6 +368,12 @@ bool beamedge::update::UpdateServer::HandleControlRequest(Tcp::socket &socket,
         std::string error;
         if (cmd == "update_prepare")
         {
+            if (this->standby_manager_ && this->standby_manager_->IsTransitioning())
+            {
+                send_response(false, cmd, static_cast<int>(ControlError::BUSY),
+                              "fpga standby transition is in progress", nlohmann::json::object());
+                return false;
+            }
             bool force = false;
             if (!GetForceFlag(params, &force))
             {
