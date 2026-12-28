@@ -389,6 +389,11 @@ enter_standby()
         err "unexpected FPGA power GPIO value: ${value}"
         return 1
     fi
+    local power_mode_script="${BEAMEDGE_ROOT}/scripts/runtime/beamedge_power_mode.sh"
+    if [ -f "${power_mode_script}" ]; then
+        bash "${power_mode_script}" low >/dev/null 2>&1 || \
+            err "failed to apply low-power service profile"
+    fi
     enter_soc_low_power
     log "FPGA standby mode entered"
     return 0

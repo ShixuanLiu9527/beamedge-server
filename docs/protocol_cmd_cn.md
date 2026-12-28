@@ -861,7 +861,7 @@ FPGA 电源由 GPIO0_A5 控制, 设备树将其暴露为 `/sys/class/leds/fpga-p
 
 ### 14.2 行为
 
-- `enter_standby` 执行受控流程: 停止 `beamedge-server`, 卸载 `xdma`, 从 `/sys/bus/pci/devices` 移除 Xilinx PCIe endpoint, 然后将 fpga-power GPIO 拉低. 同时将 SoC 置入不挂起的低功耗状态: CPU cpufreq governor 设为 `powersave` (最低频率), DMC devfreq governor 设为 `powersave`, 解绑 NPU 驱动以关闭其电源域, 解绑 HDMI 控制器, 并卸载 WiFi/蓝牙 USB 模块. 整个过程中 updater 继续在 `8081` 端口监听.
+- `enter_standby` 执行受控流程: 停止 `beamedge-server`, 卸载 `xdma`, 从 `/sys/bus/pci/devices` 移除 Xilinx PCIe endpoint, 然后将 fpga-power GPIO 拉低. 同时重新应用低功耗服务配置 (停止/禁用/mask 所有非 server 服务, 卸载 WiFi/蓝牙模块, 关闭 HDMI), 并将 SoC 置入不挂起的低功耗状态: CPU cpufreq governor 设为 `powersave` (最低频率), DMC devfreq governor 设为 `powersave`, 解绑 NPU 驱动以关闭其电源域, 解绑 HDMI 控制器, 并卸载 WiFi/蓝牙 USB 模块. 整个过程中 updater 继续在 `8081` 端口监听.
 - `exit_standby` 恢复保存的 CPU/DMC governor 和 NPU 驱动绑定, 将 GPIO 拉高, 等待 FPGA 上电配置完成, 重新扫描 PCIe 以重新枚举 endpoint 并分配 BAR, 启动 `beamedge-server` (由其重新加载 `xdma`), 并等待 `/dev/xdma0_user` 和 `8080` 端口就绪. WiFi/蓝牙模块和其他所有与 server 无关的服务保持禁用 (仅 `beamedge_power_mode.sh developer ...` 会加载模块/恢复服务), 由于板子只使用串口终端, HDMI 控制器保持解绑状态.
 - `restart_fpga` 依次执行 `enter_standby` 和 `exit_standby` 流程.
 - 状态切换在 updater 后台异步执行. 命令立即返回, `state` 为 `entering_standby`, `exiting_standby` 或 `restarting_fpga`; 客户端轮询 `get_standby_status` 直到 `state` 变为 `running`, `standby` 或 `error`.
