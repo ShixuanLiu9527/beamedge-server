@@ -31,7 +31,7 @@ XILINX_VENDOR="${BEAMEDGE_FPGA_PCI_VENDOR:-0x10ee}"
 SERVICE_NAME="${BEAMEDGE_SERVER_SERVICE:-beamedge-server.service}"
 PID_FILE="/run/beamedge.pid"
 SERVER_PORT="${BEAMEDGE_SERVER_PORT:-8080}"
-ON_DELAY_SEC="${BEAMEDGE_FPGA_POWER_ON_DELAY_SEC:-3}"
+ON_DELAY_SEC="${BEAMEDGE_FPGA_POWER_ON_DELAY_SEC:-1}"
 PCI_WAIT_SEC="${BEAMEDGE_FPGA_PCI_WAIT_SEC:-20}"
 START_WAIT_SEC="${BEAMEDGE_FPGA_SERVER_WAIT_SEC:-30}"
 ACTION="${1:-}"
@@ -57,7 +57,7 @@ Environment overrides:
   BEAMEDGE_FPGA_PCI_VENDOR       default 0x10ee
   BEAMEDGE_SERVER_SERVICE        default beamedge-server.service
   BEAMEDGE_SERVER_PORT           default 8080
-  BEAMEDGE_FPGA_POWER_ON_DELAY_SEC default 3
+  BEAMEDGE_FPGA_POWER_ON_DELAY_SEC default 1
   BEAMEDGE_FPGA_PCI_WAIT_SEC       default 20
   BEAMEDGE_FPGA_SERVER_WAIT_SEC    default 30
 EOF
@@ -216,12 +216,12 @@ start_server()
             err "failed to start ${SERVICE_NAME}"
             return 1
         fi
-        local tries=$((START_WAIT_SEC * 2))
+        local tries=$((START_WAIT_SEC * 10))
         local _
         for _ in $(seq 1 "${tries}"); do
             if systemctl is-active --quiet "${SERVICE_NAME}" &&
                [ -c /dev/xdma0_user ] && port_listening; then
-                sleep 2
+                sleep 0.2
                 if systemctl is-active --quiet "${SERVICE_NAME}" && port_listening; then
                     return 0
                 fi
@@ -231,7 +231,7 @@ start_server()
                 err "server service entered failed state"
                 return 1
             fi
-            sleep 0.5
+            sleep 0.1
         done
         err "timeout waiting for server port ${SERVER_PORT}"
         return 1
@@ -264,7 +264,7 @@ enter_standby()
         err "failed to write ${LED_PATH}"
         return 1
     fi
-    sleep 1
+    sleep 0.2
     local value
     value="$(read_led)"
     if [ "${value}" != "0" ]; then
@@ -294,7 +294,9 @@ exit_standby()
         err "failed to write ${LED_PATH}"
         return 1
     fi
-    sleep "${ON_DELAY_SEC}"
+    if [ "${ON_DELAY_SEC}" != "0" ]; then
+        sleep "${ON_DELAY_SEC}"
+    fi
     local value
     value="$(read_led)"
     if [ -z "${value}" ] || [ "${value}" = "0" ]; then
@@ -315,7 +317,7 @@ exit_standby()
             break
         fi
         bdf=""
-        sleep 0.5
+        sleep 0.25
         echo 1 > "${PCI_RESCAN}" 2>/dev/null || true
     done
     if [ -z "${bdf}" ]; then
