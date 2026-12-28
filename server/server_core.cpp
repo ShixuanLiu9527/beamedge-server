@@ -1247,6 +1247,22 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             return Error(ControlError::INTERNAL, "scan stop failed");
         return Ok();
     }
+    if (cmd == "set_power_mode")
+    {
+        if (!params.contains("mode") || !params["mode"].is_string())
+            return Error(ControlError::INVALID_PARAMS, "missing power mode");
+        beamedge::PowerMode mode;
+        if (!beamedge::ParsePowerMode(params["mode"].get<std::string>(), &mode))
+            return Error(ControlError::INVALID_PARAMS, "invalid power mode");
+        {
+            std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
+            if (!this->beamformer_.SetPowerMode(mode))
+                return Error(ControlError::INTERNAL, "set power mode failed");
+        }
+        auto result = Ok();
+        result.params["mode"] = beamedge::PowerModeName(mode);
+        return result;
+    }
     if (cmd == "get_status")
     {
         auto result = Ok();
@@ -1273,6 +1289,10 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             result.params["scan_weighting"] = beamedge::ScanWeightingName(this->scan_config_.weighting);
         }
         result.params["scan_enabled"] = this->beamformer_.ScanSwitch() ? "1" : "0";
+        result.params["power_mode"] = beamedge::PowerModeName(this->beamformer_.GetPowerMode());
+        result.params["power_cbuf_poll_hz"] = std::to_string(this->beamformer_.PowerCbufPollHz());
+        result.params["power_scan_max_hz"] = std::to_string(this->beamformer_.PowerScanMaxHz());
+        result.params["power_inference_max_hz"] = std::to_string(this->beamformer_.PowerInferenceMaxHz());
         result.params["inference_ready"] = this->beamformer_.InferenceReady() ? "1" : "0";
         result.params["inference_tensor_length"] = std::to_string(this->beamformer_.InferenceTensorLength());
         result.params["inference_format"] = "q31";

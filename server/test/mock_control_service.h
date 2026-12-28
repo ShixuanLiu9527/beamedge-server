@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include "config.h"
 #include "fpga/fpga_data_conversion.h"
 #include "misc/string_parse.h"
 #include "server/net/control_worker.h"
@@ -262,6 +263,21 @@ namespace beamedge
                     this->scan_enabled_ = false;
                     return Ok();
                 }
+                if (cmd == "set_power_mode")
+                {
+                    if (!params.contains("mode") || !params["mode"].is_string())
+                        return Err(ControlError::INVALID_PARAMS, "missing power mode");
+                    const std::string mode = params["mode"].get<std::string>();
+                    if (mode != "performance" && mode != "balanced" && mode != "low_power")
+                        return Err(ControlError::INVALID_PARAMS, "invalid power mode");
+                    {
+                        std::lock_guard<std::mutex> lock(this->mut_);
+                        this->power_mode_ = mode;
+                    }
+                    ControlResult result = Ok();
+                    result.params["mode"] = mode;
+                    return result;
+                }
                 if (cmd == "get_status")
                 {
                     ControlResult result = Ok();
@@ -273,6 +289,25 @@ namespace beamedge
                         result.params["no_bf_channel_index"] = std::to_string(this->no_bf_channel_);
                         result.params["scan_taper"] = this->scan_taper_;
                         result.params["scan_taper_sidelobe_level_db"] = std::to_string(this->scan_taper_sidelobe_db_);
+                        result.params["power_mode"] = this->power_mode_;
+                        if (this->power_mode_ == "performance")
+                        {
+                            result.params["power_cbuf_poll_hz"] = std::to_string(POLL_MAX_RATE_HZ);
+                            result.params["power_scan_max_hz"] = std::to_string(SCAN_MAX_RATE_HZ);
+                            result.params["power_inference_max_hz"] = std::to_string(INFERENCE_MAX_RATE_HZ);
+                        }
+                        else if (this->power_mode_ == "balanced")
+                        {
+                            result.params["power_cbuf_poll_hz"] = std::to_string(POWER_MODE_BALANCED_CBUF_POLL_HZ);
+                            result.params["power_scan_max_hz"] = std::to_string(POWER_MODE_BALANCED_SCAN_MAX_HZ);
+                            result.params["power_inference_max_hz"] = std::to_string(POWER_MODE_BALANCED_INFERENCE_MAX_HZ);
+                        }
+                        else
+                        {
+                            result.params["power_cbuf_poll_hz"] = std::to_string(POWER_MODE_LOW_POWER_CBUF_POLL_HZ);
+                            result.params["power_scan_max_hz"] = std::to_string(POWER_MODE_LOW_POWER_SCAN_MAX_HZ);
+                            result.params["power_inference_max_hz"] = std::to_string(POWER_MODE_LOW_POWER_INFERENCE_MAX_HZ);
+                        }
                     }
                     result.params["fs"] = std::to_string(this->fs_.load());
                     result.params["scan_enabled"] = this->scan_enabled_.load() ? "1" : "0";
@@ -436,6 +471,7 @@ namespace beamedge
             int no_bf_channel_ = 0;
             std::string scan_taper_ = "chebyshev";
             double scan_taper_sidelobe_db_ = 30.0;
+            std::string power_mode_ = POWER_MODE_DEFAULT;
         };
     }
 }

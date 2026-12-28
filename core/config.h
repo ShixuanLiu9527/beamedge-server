@@ -65,6 +65,14 @@
 #define SCAN_MAX_WORKER_CHUNKS 2            /* Max worker chunks per scan; leaves pool capacity for main BF */
 #define INFERENCE_MAX_RATE_HZ 10            /* Max inference trigger rate, Hz */
 #define POLL_MAX_RATE_HZ 100                /* Max CBUF/DMA status polling rate, Hz */
+#define DMA_POLL_PACKAGE_MULTIPLIER 3       /* DMA descriptor polling rate multiplier over package update rate */
+#define POWER_MODE_DEFAULT "performance"    /* Default runtime power mode */
+#define POWER_MODE_BALANCED_CBUF_POLL_HZ 50
+#define POWER_MODE_BALANCED_SCAN_MAX_HZ 30
+#define POWER_MODE_BALANCED_INFERENCE_MAX_HZ 5
+#define POWER_MODE_LOW_POWER_CBUF_POLL_HZ 20
+#define POWER_MODE_LOW_POWER_SCAN_MAX_HZ 10
+#define POWER_MODE_LOW_POWER_INFERENCE_MAX_HZ 1
 /**
  * @}
  */

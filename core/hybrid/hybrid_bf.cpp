@@ -29,6 +29,36 @@ struct beamedge::HybridBeamformer::FirJob
     double fs = 0.0;           /* Sampling frequency used to synthesize the FIR bank */
 };
 
+bool beamedge::ParsePowerMode(const std::string &name, PowerMode *mode)
+{
+    if (mode == nullptr)
+        return false;
+    if (name == "performance")
+        *mode = PowerMode::PERFORMANCE;
+    else if (name == "balanced")
+        *mode = PowerMode::BALANCED;
+    else if (name == "low_power")
+        *mode = PowerMode::LOW_POWER;
+    else
+        return false;
+    return true;
+}
+
+const char *beamedge::PowerModeName(PowerMode mode)
+{
+    switch (mode)
+    {
+    case PowerMode::PERFORMANCE:
+        return "performance";
+    case PowerMode::BALANCED:
+        return "balanced";
+    case PowerMode::LOW_POWER:
+        return "low_power";
+    default:
+        return "performance";
+    }
+}
+
 #define HYBRID_LOG(level) _LOG(this->hybrid_logger ? this->hybrid_logger : spdlog::default_logger(), level)
 
 beamedge::HybridBeamformer::HybridBeamformer()
@@ -54,6 +84,9 @@ beamedge::HybridBeamformer::HybridBeamformer()
                                 &this->scan_az);
     }
     this->scan_options_initialized.store(false);
+    beamedge::PowerMode default_mode = beamedge::PowerMode::PERFORMANCE;
+    beamedge::ParsePowerMode(POWER_MODE_DEFAULT, &default_mode);
+    this->SetPowerMode(default_mode);
     this->BindBeamformer(std::make_unique<beamedge::BF_DCRCB>()); /* default: DCRCB */
 }
 
@@ -120,6 +153,53 @@ void beamedge::HybridBeamformer::SetConsumerGate(std::function<bool()> gate)
 bool beamedge::HybridBeamformer::HasActiveConsumer() const
 {
     return !this->consumer_gate_ || this->consumer_gate_();
+}
+
+void beamedge::HybridBeamformer::UpdateCbufPollInterval()
+{
+    const int cbuf_hz = std::max(1, this->power_cbuf_poll_hz.load());
+    const int mode_interval_us = 1000000 / cbuf_hz;
+    const int refresh_us = this->cbuf_refresh_us.load();
+    const int refresh_interval_us = refresh_us > 0 ? refresh_us / 32 : 0;
+    this->cbuf_cycle_us.store(std::max(mode_interval_us, refresh_interval_us));
+}
+
+bool beamedge::HybridBeamformer::SetPowerMode(PowerMode mode)
+{
+    int cbuf_hz = POLL_MAX_RATE_HZ;
+    int scan_hz = SCAN_MAX_RATE_HZ;
+    int inference_hz = INFERENCE_MAX_RATE_HZ;
+    switch (mode)
+    {
+    case PowerMode::PERFORMANCE:
+        break;
+    case PowerMode::BALANCED:
+        cbuf_hz = POWER_MODE_BALANCED_CBUF_POLL_HZ;
+        scan_hz = POWER_MODE_BALANCED_SCAN_MAX_HZ;
+        inference_hz = POWER_MODE_BALANCED_INFERENCE_MAX_HZ;
+        break;
+    case PowerMode::LOW_POWER:
+        cbuf_hz = POWER_MODE_LOW_POWER_CBUF_POLL_HZ;
+        scan_hz = POWER_MODE_LOW_POWER_SCAN_MAX_HZ;
+        inference_hz = POWER_MODE_LOW_POWER_INFERENCE_MAX_HZ;
+        break;
+    default:
+        return false;
+    }
+    cbuf_hz = std::max(1, std::min(cbuf_hz, POLL_MAX_RATE_HZ));
+    scan_hz = std::max(1, std::min(scan_hz, SCAN_MAX_RATE_HZ));
+    inference_hz = std::max(1, std::min(inference_hz, INFERENCE_MAX_RATE_HZ));
+    this->power_cbuf_poll_hz.store(cbuf_hz);
+    this->power_scan_max_hz.store(scan_hz);
+    this->power_inference_max_hz.store(inference_hz);
+    this->power_mode.store(static_cast<int>(mode));
+    this->UpdateCbufPollInterval();
+    return true;
+}
+
+beamedge::PowerMode beamedge::HybridBeamformer::GetPowerMode() const
+{
+    return static_cast<PowerMode>(this->power_mode.load());
 }
 
 void beamedge::HybridBeamformer::NotifyConsumerChanged(bool connected)
@@ -624,14 +704,15 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
     constexpr int poll_min_interval_us = 1000000 / POLL_MAX_RATE_HZ;
     /* Poll DMA descriptors at 3x the package update rate to avoid dropped frames,
      * while still respecting POLL_MAX_RATE_HZ. */
-    this->bf_cycle_us.store(std::max({1000, poll_min_interval_us, desc_cycle_us / 3}));
+    this->bf_cycle_us.store(std::max({1000, poll_min_interval_us, desc_cycle_us / DMA_POLL_PACKAGE_MULTIPLIER}));
     {
         /* Poll the circular buffer relative to its own refresh period, which is
-         * independent of the DMA block size derived from fs, and cap the polling
-         * rate at POLL_MAX_RATE_HZ to limit CPU/PCIe wakeups. */
+         * independent of the DMA block size derived from fs, and apply the current
+         * power mode's polling cap. */
         const uint32_t cbuf_points = this->controller->dev__circular_buffer.SignalPoints();
         const int cbuf_refresh_us = static_cast<int>(1000000.0 * static_cast<double>(cbuf_points) / config.fs);
-        this->cbuf_cycle_us.store(std::max(poll_min_interval_us, cbuf_refresh_us / 32));
+        this->cbuf_refresh_us.store(cbuf_refresh_us);
+        this->UpdateCbufPollInterval();
     }
     HYBRID_LOG(V_DEBUG) << "DMA interrupt cycle time = " + std::to_string(this->bf_cycle_us.load()) + " us";
     HYBRID_LOG(V_DEBUG) << "Circular buffer interrupt cycle time = " + std::to_string(this->cbuf_cycle_us.load()) + " us";
@@ -1145,7 +1226,8 @@ void beamedge::HybridBeamformer::thread_read_bf()
         ref_descs = this->fpga_state_->dma_descriptors;
     }
 #if ENABLE_INFERENCE
-    beamedge::RateLimiter inference_limiter(std::chrono::microseconds(1000000 / INFERENCE_MAX_RATE_HZ));
+    int inference_rate_hz = std::max(1, this->power_inference_max_hz.load());
+    beamedge::RateLimiter inference_limiter(std::chrono::microseconds(1000000 / inference_rate_hz));
 #endif
 #if BEAMEDGE_DEBUG
     int debug_file_group = 0;
@@ -1185,6 +1267,12 @@ void beamedge::HybridBeamformer::thread_read_bf()
             /* - Feed BF data; wake inference when ready and rate-limited. - */
             if (this->inference_ready.load())
             {
+                const int current_inference_rate_hz = std::max(1, this->power_inference_max_hz.load());
+                if (current_inference_rate_hz != inference_rate_hz)
+                {
+                    inference_rate_hz = current_inference_rate_hz;
+                    inference_limiter.SetPeriod(std::chrono::microseconds(1000000 / inference_rate_hz));
+                }
                 try
                 {
                     bool ready = false;
@@ -1360,8 +1448,9 @@ void beamedge::HybridBeamformer::thread_algorithm()
 {
     beamedge::SignalData signal;
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
-    /* Scan snapshot throttle: first capture happens immediately, then fixed-period average cadence. */
-    beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / SCAN_MAX_RATE_HZ));
+    /* Scan snapshot throttle: first capture happens immediately, then the current power mode's cadence. */
+    int scan_rate_hz = std::max(1, this->power_scan_max_hz.load());
+    beamedge::RateLimiter scan_snapshot_limiter(std::chrono::microseconds(1000000 / scan_rate_hz));
     std::vector<beamedge::ScanSpectrumSnapshot> pending_scan_spectra;
 #if BEAMEDGE_DEBUG
     int debug_file_group = 0;
@@ -1403,7 +1492,13 @@ void beamedge::HybridBeamformer::thread_algorithm()
             this->bf->UpdateSignalSpectrum();
             if (need_covariance)
                 this->bf->UpdateCovarianceMatrixFromSpectrum();
-            /* - Snapshot the per-block spectrum and publish scan frames [SCAN_MAX_RATE_HZ] times per sec. - */
+            /* - Snapshot the per-block spectrum and publish scan frames at the active power mode cadence. - */
+            const int current_scan_rate_hz = std::max(1, this->power_scan_max_hz.load());
+            if (current_scan_rate_hz != scan_rate_hz)
+            {
+                scan_rate_hz = current_scan_rate_hz;
+                scan_snapshot_limiter.SetPeriod(std::chrono::microseconds(1000000 / scan_rate_hz));
+            }
             if (scan_active)
             {
                 beamedge::ScanSpectrumSnapshot spectrum_snapshot;

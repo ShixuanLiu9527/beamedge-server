@@ -38,6 +38,19 @@ namespace beamedge
         std::vector<uint32_t> tensor; /* model output tensor (Q31) */
     };
 
+    enum class PowerMode
+    {
+        PERFORMANCE = 0, /* Full polling / scan / inference rates */
+        BALANCED = 1,    /* Reduced polling / scan / inference rates */
+        LOW_POWER = 2    /* Minimum active polling / scan / inference rates */
+    };
+
+    /** @brief Parse a power mode name; returns false for unknown names. */
+    bool ParsePowerMode(const std::string &name, PowerMode *mode);
+
+    /** @brief Canonical power mode name used by the control protocol. */
+    const char *PowerModeName(PowerMode mode);
+
     /**
      * @brief ARM FPGA Collaboration Beamformer.
      *
@@ -155,8 +168,13 @@ namespace beamedge
         std::atomic<bool> bf_enable{false};                /* main beamforming path enable (independent from scan) */
         std::atomic<bool> bf_irq{false};                   /* DMA Interrupt flag */
         std::atomic<bool> bf_read_reset{false};            /* Reset DMA read index after an idle/resume gap */
-        std::atomic<int> bf_cycle_us{0};                   /* = desc_cycle_us / 10 */
+        std::atomic<int> bf_cycle_us{0};                   /* DMA descriptor polling interval, us */
         std::atomic<int> cbuf_cycle_us{0};                 /* Circular-buffer status polling interval, us */
+        std::atomic<int> cbuf_refresh_us{0};               /* Circular-buffer refresh period, us */
+        std::atomic<int> power_mode{static_cast<int>(PowerMode::PERFORMANCE)};
+        std::atomic<int> power_cbuf_poll_hz{POLL_MAX_RATE_HZ};
+        std::atomic<int> power_scan_max_hz{SCAN_MAX_RATE_HZ};
+        std::atomic<int> power_inference_max_hz{INFERENCE_MAX_RATE_HZ};
         std::atomic<uint32_t> cbuf_queue_size;             /* MAX size of circular buffer queue */
         std::atomic<bool> scan_enable{false};              /* Scan enable flag */
         std::atomic<bool> scan_options_changed{false};     /* Scan weight-affecting options changed flag */
@@ -209,6 +227,9 @@ namespace beamedge
 
         /** @brief True when no optional consumer gate is configured or it currently allows work. */
         bool HasActiveConsumer() const;
+
+        /** @brief Recompute the CBUF status polling interval from power mode and refresh period. */
+        void UpdateCbufPollInterval();
 
     public:
         HybridBeamformer();
@@ -281,6 +302,15 @@ namespace beamedge
 
         bool InferenceReady() const { return this->inference_ready.load(); }
         double HardwareSamplingFrequency();
+
+        /** @brief Select the runtime power mode; takes effect without restarting. */
+        bool SetPowerMode(PowerMode mode);
+        /** @brief Current runtime power mode. */
+        PowerMode GetPowerMode() const;
+        /** @brief Active profile wake/rate parameters, for status reporting. */
+        int PowerCbufPollHz() const { return this->power_cbuf_poll_hz.load(); }
+        int PowerScanMaxHz() const { return this->power_scan_max_hz.load(); }
+        int PowerInferenceMaxHz() const { return this->power_inference_max_hz.load(); }
 
         /* ------ Capability/limits queries ------ */
         double MaxSamplingFrequency() const;

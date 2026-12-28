@@ -51,6 +51,14 @@ namespace beamedge
             return true;
         }
 
+        /** @brief Change the target period and make the next Allow() pass immediately. */
+        template <typename Rep, typename Period>
+        void SetPeriod(std::chrono::duration<Rep, Period> period)
+        {
+            this->period_ = std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
+            this->Reset();
+        }
+
         /** @brief Make the next Allow() pass immediately. */
         void Reset()
         {

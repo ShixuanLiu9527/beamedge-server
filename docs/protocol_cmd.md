@@ -160,7 +160,8 @@ Update state:
 | `read_algorithm_parameters` | `{}` | read current algorithm parameters |
 | `enable_scan` | `{"points":"70","alt_min":"15.0"}` | configure and enable CBF scan frame push |
 | `disable_scan` | `{}` | disable scan frame push |
-| `get_status` | `{}` | running/scan/inference/update status |
+| `set_power_mode` | `{"mode":"balanced"}` | select runtime power mode: `performance`, `balanced` or `low_power` |
+| `get_status` | `{}` | running/scan/inference/power/update status |
 | `get_array_config` | `{}` | return the saved `array_config.json` as `params.array_config` |
 | `set_array_config` | `{"array_config":{...}}` | validate and persist `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | validate and persist the FIR length in `configs/fir_config.json` |
@@ -247,6 +248,10 @@ Response `params`:
 | `scan_taper_sidelobe_level_db` | Chebyshev scan taper target sidelobe attenuation in dB |
 | `scan_weighting` | scan SPL frequency weighting: `"Z"` (unweighted), `"A"` or `"B"` |
 | `scan_enabled` | `"1"` when scan push is enabled, otherwise `"0"`; independent from `running` |
+| `power_mode` | active runtime power mode: `performance`, `balanced` or `low_power` |
+| `power_cbuf_poll_hz` | effective CBUF/algorithm polling cap in Hz |
+| `power_scan_max_hz` | effective scan update rate cap in Hz |
+| `power_inference_max_hz` | effective inference trigger rate cap in Hz |
 | `inference_ready` | `"1"` when inference is available, otherwise `"0"` |
 | `inference_tensor_length` | output tensor element count; `"0"` when unavailable |
 | `inference_format` | `"q31"` |
@@ -404,7 +409,7 @@ Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window map
 
 Response `params`: none.
 
-Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to an average of at most `SCAN_MAX_RATE_HZ` (60 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
+Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to the active power mode's scan rate (`performance` 60 Hz, `balanced` 30 Hz, `low_power` 10 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
 
 ##### `disable_scan`
 
@@ -412,6 +417,22 @@ Request `params`: none (`{}`).
 Response `params`: none.
 
 Disables `SCAN_DATA` push. If the main beamformer is running it continues unaffected; if the main beamformer is also stopped, acquisition threads and hardware are stopped. Errors: `6` scan stop failed.
+
+##### `set_power_mode`
+
+Request `params`:
+
+| Parameter | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `mode` | string | yes | `performance`, `balanced` or `low_power` |
+
+Response `params`:
+
+| Field | Value | Description |
+| :--- | :--- | :--- |
+| `mode` | string | applied power mode |
+
+Selects the runtime power profile controlling CBUF/algorithm polling, scan update limit and inference trigger limit. The change takes effect without restarting the server and resets to `performance` after a server restart. DMA descriptor polling remains at 3x the DMA package update rate in all modes to avoid dropped frames. When no control client is connected, the existing idle suspension and FPGA low-power state still apply. Errors: `3` missing or invalid mode.
 
 #### 4.6.4 Persistent Configuration Commands
 
@@ -551,7 +572,7 @@ spl_dB = min_power_mdb / 1000
 - Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain`, with the frequency weighting selected by `enable_scan` (`Z` = unweighted, `A` or `B`); see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the full conversion formula and client-side conversion.
 - After restoring `spl_dB`, convert to linear as needed: `linear_power = 10^(spl_dB / 10)` for linear power / squared-pressure ratio, or `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`) for linear pressure amplitude. Do not apply `10^(raw / ...)` directly to the normalized `raw` values.
 - Frame header `sequence` increments for each scan frame.
-- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited to at most `SCAN_MAX_RATE_HZ` (60 Hz).
+- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited by the active power mode's scan rate (at most `SCAN_MAX_RATE_HZ`, 60 Hz).
 
 ## 7. INFERENCE_DATA
 

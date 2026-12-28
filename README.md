@@ -31,6 +31,7 @@ Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
 - **Beamforming simulation** - an offline Python model of the covariance, weight, pre-delay/FIR and scan chain with reference figures ([bf-sim](tools/bf-sim/README.md)).
 - **Fault detection and recognition** - feature extraction, RKNN NPU inference and post-processing.
 - **Network service** - single TCP port with framed JSON control messages and binary data streams for beamforming results, scan maps and inference tensors; bounded queues and drop policies protect the real-time path.
+- **Runtime power modes** - `set_power_mode` selects `performance`, `balanced` or `low_power` to adjust active CBUF polling, scan-update and inference-trigger rates without restarting; without a client the acquisition/DSP workers and FPGA IPs suspend automatically.
 - **Debugging tools** - `fpga_tool` for register/memory access, plus a host-buildable mock server and network test suite.
 
 ## Architecture
