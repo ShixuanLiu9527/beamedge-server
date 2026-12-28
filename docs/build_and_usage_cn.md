@@ -241,7 +241,7 @@ sudo bash ./scripts/runtime/run_server.sh
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA 总线地址, DMA 与寄存器布局 |
 | `server_config.json` | TCP 端口, 最大负载, 数据/控制队列长度 |
-| `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
+| `array_config.json` | 麦克风阵列坐标, ADC 通道分配, 排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长, 模型路径 |
 | `hybrid_override_config.json` (可选) | 板端可选的 hybrid 波束形成参数覆盖 (默认参数已内置在服务器代码中) |

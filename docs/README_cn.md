@@ -1,6 +1,6 @@
 # <img src="./logo_silver.svg" alt="BeamEdge logo" width="24" height="24" /> BeamEdge 板端服务器
 
-**声学波束形成与识别一体化平台 · 板端服务器**
+**声学波束形成与识别一体化平台 - 板端服务器**
 
 <img src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg?style=flat-square" alt="C++17" /> <img src="https://img.shields.io/badge/CMake-%E2%89%A5%203.10-064F8C.svg?style=flat-square" alt="CMake >= 3.10" /> <img src="https://img.shields.io/badge/platform-Linux%20%7C%20ARM64-lightgrey.svg?style=flat-square" alt="Platform" />
 
@@ -30,8 +30,8 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **扫描模式** - 基于频谱快照的 CBF 功率图计算与归一化扫描帧限速发布.
 - **故障检测与识别** - 特征提取, RKNN NPU 推理与后处理.
 - **网络服务** - 单 TCP 端口, JSON 控制消息与二进制数据流(波束形成结果, 扫描图, 推理 tensor); 有界队列与丢弃策略保护实时路径.
-- **运行模式** - `set_power_mode` 选择运行模式性能档位 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询、扫描更新和推理触发频率; 这些档位保持 FPGA 供电运行, 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
-- **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 待机同时限制 CPU 到最低频、固定 DMC 低频、关闭 NPU/HDMI 并卸载 WiFi/蓝牙模块; 退出待机时恢复 CPU/DMC/NPU, WiFi/蓝牙和 HDMI 保持关闭直到在 developer 模式中显式开启. 两次进入待机最小间隔为 60 秒.
+- **运行模式** - `set_power_mode` 选择运行模式性能档位 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询, 扫描更新和推理触发频率; 这些档位保持 FPGA 供电运行, 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
+- **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 待机同时限制 CPU 到最低频, 固定 DMC 低频, 关闭 NPU/HDMI 并卸载 WiFi/蓝牙模块; 退出待机时恢复 CPU/DMC/NPU, WiFi/蓝牙和 HDMI 保持关闭直到在 developer 模式中显式开启. 两次进入待机最小间隔为 60 秒.
 - **调试工具** - `fpga_tool` 寄存器/内存访问工具, 以及可在主机上独立构建的 mock server 和网络测试.
 
 ## 架构
@@ -131,8 +131,8 @@ sudo bash ./build.sh --server    # 仅服务器 + FPGA 工具
 
 推送 `v*` tag 会启动 [`.github/workflows/server-release.yml`](../.github/workflows/server-release.yml), 完成 tag 与发布说明检查, 交叉编译服务器, 使用预编译 XDMA 模块生成 `beamedge/`, 并在 [GitHub Releases 页面](https://github.com/ShixuanLiu9527/beamedge-server/releases) 发布:
 
-- `BeamEdge-Server-<version>-aarch64.tar.gz` — 运行包, 其中 `beamedge/` 目录结构与本地构建一致.
-- `SHA256SUMS.txt` — tar 包的 SHA-256 校验和.
+- `BeamEdge-Server-<version>-aarch64.tar.gz` - 运行包, 其中 `beamedge/` 目录结构与本地构建一致.
+- `SHA256SUMS.txt` - tar 包的 SHA-256 校验和.
 
 创建并推送发布 tag:
 
@@ -162,7 +162,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置: `low` 会停止、禁用并 mask 所有与 server 无关的服务 (桌面, 无线, 打印, SSH, cron, syslog, NTP, snapd, unattended/apt 定时器等), 卸载 WiFi/蓝牙模块并关闭 HDMI. 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer [target...]` 临时加载 WiFi/蓝牙模块并恢复选定服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
+`create_run_dir.sh` 会在仓库根目录生成 `beamedge/`(已被 Git 忽略), 并把服务器, `version.json`, `xdma.ko`, FFTW/RKNN 动态库, 配置文件和 `scripts/` 打包进去. 模型路径由 `configs/rknn_config.json` 配置. `scripts/runtime/run_server.sh` 还会通过 `scripts/runtime/beamedge_power_mode.sh` 应用低功耗服务配置: `low` 会停止, 禁用并 mask 所有与 server 无关的服务 (桌面, 无线, 打印, SSH, cron, syslog, NTP, snapd, unattended/apt 定时器等), 卸载 WiFi/蓝牙模块并关闭 HDMI. 开发者登录后可执行 `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer [target...]` 临时加载 WiFi/蓝牙模块并恢复选定服务, 使用 `status` 查看状态. `scripts/runtime/beamedge_fpga_standby.sh enter|exit|status` 提供升级服务使用的 FPGA 待机切换, PCIe 重扫与服务器重启底层流程.
 
 `scripts/setup/setup_all.sh` 负责插线即用配置(静态 IP + dnsmasq DHCP + 开机服务); `build/scripts/` 包含分类后的板端脚本, 便于手动执行. 板端脚本位于 `beamedge/scripts/{runtime,setup,debug,update}/`.
 
@@ -172,7 +172,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 | :--- | :--- |
 | `configs/hardware/fpga_config.json` | FPGA 总线地址, DMA 与寄存器布局 |
 | `server_config.json` | TCP 端口, 最大负载, 队列长度, 升级端口, 升级 token 与 FPGA 断电间隔 |
-| `array_config.json` | 麦克风阵列坐标、ADC 通道分配、排线镜像标志与 SPL 校准参数 |
+| `array_config.json` | 麦克风阵列坐标, ADC 通道分配, 排线镜像标志与 SPL 校准参数 |
 | `fir_config.json` | FIR 滤波器参数 (`length` 必须为 2 的幂, 可通过 `set_fir_config` 配置) |
 | `rknn_config.json` | 推理频率范围, 帧时长与模型路径 |
 | `hybrid_override_config.json` (可选) | 板端可选的 hybrid 波束形成参数覆盖 (默认参数已内置在服务器代码中) |
@@ -180,7 +180,7 @@ sudo bash ./scripts/setup/setup_all.sh         # 一键: 静态 IP + DHCP + 开�
 
 ## 网络协议
 
-服务器使用帧式 TCP 协议: 默认 `8080` 端口提供 JSON 控制命令与波束形成/扫描/推理二进制数据流, 默认 `8081` 端口提供带 SHA-256 校验的服务器升级协议与 FPGA 待机控制协议. 完整命令集, 错误码, 负载格式以及服务器升级/模型更新/FPGA 待机控制流程见 [协议](protocol_cmd_cn.md).
+服务器使用帧式 TCP 协议: 默认 `8080` 端口提供 JSON 控制命令与波束形成/扫描/推理二进制数据流, 默认 `8081` 端口提供带 SHA-256 校验的服务器升级协议与 FPGA 待机控制协议. 完整命令集, 错误码和负载格式见 [协议](protocol_cmd_cn.md), 运行模式, 低功耗服务配置与 FPGA/SoC 待机模式见 [功耗与待机管理](power_management_cn.md).
 
 ## FPGA 调试工具
 
@@ -198,6 +198,7 @@ sudo bash ./scripts/debug/mount_xdma.sh
 - [构建流程](build_pipeline_cn.md) - 本地构建与 GitHub Release 流程.
 - [更新流程](update_flow_cn.md) - 服务器升级, 模型上传与阵列配置流程.
 - [网络协议](protocol_cmd_cn.md)
+- [功耗与待机管理](power_management_cn.md) - 运行模式, 低功耗服务配置与 FPGA/SoC 待机模式.
 - [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md)
 - [FPGA 工具手册](ug-fpga-tool_cn.md)
 

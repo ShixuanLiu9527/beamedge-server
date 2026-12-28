@@ -432,7 +432,7 @@ Response `params`:
 | :--- | :--- | :--- |
 | `mode` | string | applied running-mode profile |
 
-Selects the running-mode performance profile controlling CBUF/algorithm polling, scan update limit and inference trigger limit. These profiles only change worker rates while the FPGA remains powered and running; they are not standby mode (section 14). The change takes effect without restarting the server and resets to `performance` after a server restart. DMA descriptor polling remains at 3x the DMA package update rate in all profiles to avoid dropped frames. When no control client is connected, the existing idle suspension and FPGA low-power state still apply. Errors: `3` missing or invalid mode.
+Selects the running-mode performance profile. These profiles only change worker rates while the FPGA remains powered and running; they are not standby mode. See [Power Management](power_management.md) for profile rates and behavior. Errors: `3` missing or invalid mode.
 
 #### 4.6.4 Persistent Configuration Commands
 
@@ -645,11 +645,11 @@ The mock server supports the core control commands and synthetic BF/scan data, d
 - The listener requires `update-port > 0` and a non-empty `update-token`.
 - Update frames use the same 40-byte frame format as section 2. The maximum inbound frame payload on this port is the protocol maximum `8388608` bytes.
 - One connection is processed at a time: a single `CONTROL_REQUEST` for an update or FPGA standby command, or an upload session beginning with `UPDATE_HELLO`.
-- Update and FPGA standby control commands use the standard control envelope (section 4.1) on port `8081`; `CONTROL_RESPONSE` echoes the request `request_id`. Port `8080` does not handle server update or FPGA standby control commands. FPGA standby commands are documented in section 14.
+- Update and FPGA standby control commands use the standard control envelope (section 4.1) on port `8081`; `CONTROL_RESPONSE` echoes the request `request_id`. Port `8080` does not handle server update or FPGA standby control commands. FPGA standby commands are documented in [Power Management](power_management.md).
 
 ### 11.2 Messages
 
-Update control commands on port `8081` (the same listener also accepts the FPGA standby commands documented in section 14):
+Update control commands on port `8081` (the same listener also accepts the FPGA standby commands documented in [Power Management](power_management.md)):
 
 | Command | params | Response params |
 | :--- | :--- | :--- |
@@ -831,43 +831,13 @@ The uploaded model takes effect after the server restarts (`restart_required` is
 - On success the server updates only `length`, preserves the other fields, atomically writes `configs/fir_config.json`, does not restart the beamformer, and returns `length` plus `"effective":"next_start"`.
 - Invalid values return error `3`.
 
-## 14. FPGA Standby Mode (port 8081)
+## 14. Power Management
 
-Standby mode is distinct from the running modes selected by `set_power_mode` on port `8080`: `performance`, `balanced` and `low_power` only change running-worker performance and keep the FPGA powered and running. Standby mode powers off the FPGA/sampling board.
-
-The FPGA power rail is controlled by GPIO0_A5, exposed by the device tree as `/sys/class/leds/fpga-power/brightness` (`0` powers off; a non-zero brightness powers on). Because `beamedge-server` owns `/dev/xdma*` and must be stopped before power is removed, standby control is served by the always-on `beamedge-updater` listener on port `8081` instead of the control port `8080`. Frames and the control request/response envelope are the same as sections 2 and 4.1.
-
-### 14.1 Commands
-
-| Command | params | Response params |
-| :--- | :--- | :--- |
-| `get_standby_status` | `{}` | status fields below (no token required) |
-| `enter_standby` | `{"token":"<update-token>"}` | status fields below |
-| `exit_standby` | `{"token":"<update-token>"}` | status fields below |
-| `restart_fpga` | `{"token":"<update-token>"}` | status fields below |
-
-Status fields (all values are decimal/string JSON values, following section 4.2):
-
-| Field | Description |
-| :--- | :--- |
-| `state` | `running`, `standby`, `entering_standby`, `exiting_standby`, `restarting_fpga` or `error` |
-| `gpio` | live `fpga-power/brightness` state: `1` (powered/running), `0` (standby) or `unknown` |
-| `min_interval_sec` | configured minimum interval between standby entries; never below `60` |
-| `next_standby_allowed_in_sec` | seconds until another `enter_standby` or `restart_fpga` may start; `0` when allowed |
-| `last_error` | last transition failure detail, or an empty string |
-| `updated_at` | UTC ISO timestamp of the last state change |
-
-### 14.2 Behavior
-
-- `enter_standby` is a controlled sequence: stop `beamedge-server`, unload `xdma`, remove the Xilinx PCIe endpoint from `/sys/bus/pci/devices`, then drive the fpga-power GPIO low. It also reapplies the low-power service profile (non-server services stopped/disabled/masked, WiFi/Bluetooth modules unloaded, HDMI disabled) and puts the SoC into a low-power state without suspending: CPU cpufreq governor is set to `powersave` (minimum frequency), the DMC devfreq governor is set to `powersave`, the NPU driver is unbound to power down its power domain, the HDMI controller is unbound, and the WiFi/Bluetooth USB modules are unloaded. The updater process keeps listening on port `8081`.
-- `exit_standby` restores the saved CPU/DMC governors and NPU driver binding, drives the GPIO high, waits for FPGA power-up/configuration, rescans PCIe to re-enumerate the endpoint and assign BARs, starts `beamedge-server` (which reloads `xdma`), and waits for `/dev/xdma0_user` and port `8080` to be ready. The WiFi/Bluetooth modules and all other non-server services stay disabled (only `beamedge_power_mode.sh developer ...` loads modules/restores services) and the HDMI controller remains unbound because the board uses the serial console only.
-- `restart_fpga` runs the `enter_standby` sequence followed by the `exit_standby` sequence.
-- Transitions run asynchronously on the updater. A command returns immediately with `state` set to `entering_standby`, `exiting_standby` or `restarting_fpga`; clients poll `get_standby_status` until `state` becomes `running`, `standby` or `error`.
-- `exit_standby` while already `running` and `enter_standby` while already `standby` return `ok:true` without starting a transition.
-- While a transition is in progress, another standby command returns error `5` (BUSY). A missing or wrong token returns error `7` (UNAUTHORIZED). Standby commands are rejected with error `8` (UPDATING) while a server update is active, and `update_prepare` is rejected with error `5` while a standby transition is in progress.
-- The minimum interval between standby entries (`enter_standby` or the standby-entry phase of `restart_fpga`) is `60` seconds and can be configured with `standby-min-interval-sec` in `configs/server_config.json`; configured values below `60` are raised to `60`. A standby entry within the cooldown returns error `5` with the status fields plus `retry_after_sec`. `exit_standby` may be called immediately after `enter_standby` to return to running mode; the next `enter_standby`/`restart_fpga` still observes the interval measured from the previous standby entry completion.
-- Runtime standby control requires the board to have booted with FPGA power available (device-tree `fpga-power` default on and the PCIe host enumerated). It does not recover a boot-time `rk-pcie` host initialization failure; that still requires a board reboot.
-- The low-level sequence is also available on the board shell as `sudo bash scripts/runtime/beamedge_fpga_standby.sh enter|exit|status`; the 60-second cooldown is enforced by the updater protocol manager.
+Running-mode performance profiles (`set_power_mode` on port `8080`) and
+FPGA/SoC standby mode (`get_standby_status`, `enter_standby`, `exit_standby`,
+`restart_fpga` on port `8081`) are documented in
+[Power Management](power_management.md), together with the low-power service
+profile and the standby device/platform requirements.
 
 ---
 

@@ -4,11 +4,11 @@
 
 <a href="./ug-fpga-tool.md">English</a> &nbsp;|&nbsp; <b>简体中文</b>
 
-`fpga_tool` 通过 XDMA 读写 FPGA 寄存器和内存。使用前先加载 XDMA 驱动
-(`scripts/debug/mount_xdma.sh`)。
+`fpga_tool` 通过 XDMA 读写 FPGA 寄存器和内存. 使用前先加载 XDMA 驱动
+(`scripts/debug/mount_xdma.sh`).
 
-命令后的选项和位置参数可以按任意顺序排列；文件名若以 `-` 开头可用 `--`
-结束选项解析。`fpga_tool --help` 和 `fpga_tool <command> --help` 可查看内置帮助。
+命令后的选项和位置参数可以按任意顺序排列; 文件名若以 `-` 开头可用 `--`
+结束选项解析. `fpga_tool --help` 和 `fpga_tool <command> --help` 可查看内置帮助.
 
 ## 模块名
 
@@ -24,13 +24,13 @@
 | `sg-bram` | 内存 | SG 描述符 BRAM |
 | `cbuf-bram` | 内存 | 环形缓冲 BRAM |
 
-模块名不区分大小写，`_` 和 `-` 等价 (`sg_bram` 和 `sg-bram` 都可以)。
+模块名不区分大小写, `_` 和 `-` 等价 (`sg_bram` 和 `sg-bram` 都可以).
 
 ## 命令
 
 ### `list <module>`
 
-列出设备模块的全部寄存器。
+列出设备模块的全部寄存器.
 
 ```bash
 fpga_tool list dma
@@ -39,7 +39,7 @@ fpga_tool list adc
 
 ### `read <module> <offset|register>`
 
-读取设备寄存器，或读取内存模块的一个 32 位字。
+读取设备寄存器, 或读取内存模块的一个 32 位字.
 
 ```bash
 fpga_tool read adc 0x04
@@ -48,13 +48,13 @@ fpga_tool read fir FIR_LEN
 fpga_tool read ddr 0x0c
 ```
 
-设备模块的第二个参数既可以是数字偏移（十六进制或十进制，必须 4 字节对齐），
-也可以是设备寄存器表中的寄存器名（不区分大小写，`-` 和 `_` 等价；可用
-`list <module>` 查看全部名称）。
+设备模块的第二个参数既可以是数字偏移(十六进制或十进制, 必须 4 字节对齐),
+也可以是设备寄存器表中的寄存器名(不区分大小写, `-` 和 `_` 等价; 可用
+`list <module>` 查看全部名称).
 
 ### `write <module> <offset|register> <value>`
 
-写入设备寄存器，或向内存模块写入一个 32 位字。
+写入设备寄存器, 或向内存模块写入一个 32 位字.
 
 ```bash
 fpga_tool write adc 0x0c 0x00
@@ -63,11 +63,11 @@ fpga_tool write fir FIR_LEN 0x100
 fpga_tool write ddr 0x0c 0xFF
 ```
 
-`value` 为 32 位无符号整数，支持十六进制或十进制。
+`value` 为 32 位无符号整数, 支持十六进制或十进制.
 
 ### `dump <module> <file> --size <bytes> [--offset <offset>]`
 
-读取一段内存数据并保存到文件。
+读取一段内存数据并保存到文件.
 
 ```bash
 fpga_tool dump sg-bram r_data.bin --size 65536 --offset 0
@@ -81,7 +81,7 @@ fpga_tool dump ddr dump.bin --size 4096
 
 ### `load <module> <file> [--offset <offset>] [--size <bytes>]`
 
-将文件内容写入内存模块。
+将文件内容写入内存模块.
 
 ```bash
 fpga_tool load sg-bram w_data.bin
