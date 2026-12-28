@@ -30,6 +30,7 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **扫描模式** - 基于频谱快照的 CBF 功率图计算与归一化扫描帧限速发布.
 - **故障检测与识别** - 特征提取, RKNN NPU 推理与后处理.
 - **网络服务** - 单 TCP 端口, JSON 控制消息与二进制数据流(波束形成结果, 扫描图, 推理 tensor); 有界队列与丢弃策略保护实时路径.
+- **麦克风健康检测** - server 启动时在 worker 线程启动前串行执行一次: 连续读取 5 块互不重叠的 CBUF 数据, 计算各通道均值和标准差, 并通过 `get_mic_health` 和 `get_status` 上报异常通道.
 - **运行模式** - `set_power_mode` 选择运行模式性能档位 `performance`, `balanced` 或 `low_power`, 无需重启即可调整 CBUF 轮询, 扫描更新和推理触发频率; 这些档位保持 FPGA 供电运行, 无客户端时采集/DSP 线程和 FPGA IP 自动挂起.
 - **FPGA 待机模式** - 常驻升级服务在 `8081` 端口提供 `get_standby_status`, `enter_standby`, `exit_standby` 和 `restart_fpga`, 通过 `fpga-power` GPIO 安全关闭 FPGA/采样板电源, 退出待机时重新枚举 PCIe, 重载 `xdma` 并重启服务器; 待机同时限制 CPU 到最低频, 固定 DMC 低频, 关闭 NPU/HDMI 并卸载 WiFi/蓝牙模块; 退出待机时恢复 CPU/DMC/NPU, WiFi/蓝牙和 HDMI 保持关闭直到在 developer 模式中显式开启. 两次进入待机最小间隔为 60 秒.
 - **调试工具** - `fpga_tool` 寄存器/内存访问工具, 以及可在主机上独立构建的 mock server 和网络测试.

@@ -85,6 +85,12 @@ int main(int argc, char *argv[])
             std::cout << "[server] hardware self-test passed" << std::endl;
         }
 
+        {
+            std::string mic_health_error;
+            if (!core->RunMicrophoneHealthCheck(&mic_health_error))
+                std::cerr << "[server] microphone health check failed: " << mic_health_error << std::endl;
+        }
+
         beamedge::net::AsioServerConfig net_config;
         net_config.bind_address = "0.0.0.0";
         net_config.port = core->Port();

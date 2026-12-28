@@ -278,6 +278,25 @@ namespace beamedge
                     result.params["mode"] = mode;
                     return result;
                 }
+                if (cmd == "get_mic_health")
+                {
+                    ControlResult result = Ok();
+                    result.params["status"] = "ok";
+                    result.params["bad_channels"] = "";
+                    result.params["error"] = "";
+                    result.params["blocks"] = "5";
+                    nlohmann::json channels = nlohmann::json::object();
+                    for (const auto &name : beamedge::ADC_CHANNEL_ADDR_MAP)
+                    {
+                        channels[name] = nlohmann::json::object({
+                            {"mean", "0.000000000"},
+                            {"std", "0.000100000"},
+                            {"bad", "0"},
+                            {"reason", ""}});
+                    }
+                    result.params["channels"] = channels;
+                    return result;
+                }
                 if (cmd == "get_status")
                 {
                     ControlResult result = Ok();
@@ -317,6 +336,9 @@ namespace beamedge
                     result.params["inference_ready"] = "0";
                     result.params["inference_tensor_length"] = "0";
                     result.params["inference_format"] = "q31";
+                    result.params["mic_status"] = "ok";
+                    result.params["mic_bad_channels"] = "";
+                    result.params["mic_error"] = "";
                     result.params["protocol_version"] = "1";
                     return result;
                 }

@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 #include "hybrid/hybrid_bf_config.h"
+#include "hybrid/mic_health.h"
 #include "fpga/fpga_data_conversion.h"
 
 namespace spdlog
@@ -273,6 +274,15 @@ namespace beamedge
 
         /** @brief Run the startup FPGA hardware self-test. */
         bool RunHardwareSelfTest(std::string *error);
+
+        /**
+         * @brief Run the startup serial microphone health check.
+         *
+         * Samples MIC_HEALTH_CBUF_BLOCKS consecutive non-overlapping CBUF blocks
+         * at fs, computes each channel's mean/std and evaluates bad channels.
+         * Must be called before run() starts the worker threads.
+         */
+        bool RunMicrophoneHealthCheck(double fs, MicHealthResult *result, std::string *error);
 
         /**
          * @brief Set optional result consumers.

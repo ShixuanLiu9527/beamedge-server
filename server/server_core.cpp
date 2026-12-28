@@ -6,7 +6,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <iomanip>
 #include <signal.h>
+#include <sstream>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -279,6 +281,13 @@ namespace
         result.ok = true;
         result.error = static_cast<int>(beamedge::net::ControlError::OK);
         return result;
+    }
+
+    std::string FormatVoltage(double value)
+    {
+        std::ostringstream stream;
+        stream << std::fixed << std::setprecision(9) << value;
+        return stream.str();
     }
 }
 
@@ -761,6 +770,55 @@ bool beamedge::ServerCore::RunHardwareSelfTest(std::string *error)
     }
     std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
     return this->beamformer_.RunHardwareSelfTest(error);
+}
+
+bool beamedge::ServerCore::RunMicrophoneHealthCheck(std::string *error)
+{
+    if (!this->config_done_)
+    {
+        if (error != nullptr)
+            *error = "server config not complete";
+        return false;
+    }
+    HybridBeamformerConfig config;
+    {
+        std::lock_guard<std::mutex> lock(this->mut_bf_config_); /* LOCK */
+        config = this->bf_config_;
+    }
+    MicHealthResult result;
+    std::string check_error;
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
+        ok = this->beamformer_.RunMicrophoneHealthCheck(config.fs, &result, &check_error);
+    }
+    if (!ok)
+    {
+        result.valid = false;
+        result.status = "error";
+        if (result.error.empty())
+            result.error = check_error.empty() ? "microphone health check failed" : check_error;
+    }
+    {
+        std::lock_guard<std::mutex> lock(this->mut_status_); /* LOCK */
+        this->mic_health_ = result;
+    }
+    if (error != nullptr)
+        *error = result.error;
+    if (!ok)
+    {
+        SERVER_LOG(V_ERROR) << "[server] microphone health check failed: " << result.error;
+        return false;
+    }
+    if (result.bad_channels.empty())
+    {
+        SERVER_LOG(V_INFO) << "[server] microphone health check passed";
+    }
+    else
+    {
+        SERVER_LOG(V_ERROR) << "[server] microphone health check found bad channels: " << result.bad_channels;
+    }
+    return true;
 }
 
 bool beamedge::ServerCore::Run()
@@ -1263,6 +1321,27 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
         result.params["mode"] = beamedge::PowerModeName(mode);
         return result;
     }
+    if (cmd == "get_mic_health")
+    {
+        auto result = Ok();
+        std::lock_guard<std::mutex> lock(this->mut_status_); /* LOCK */
+        result.params["status"] = this->mic_health_.status.empty() ? "unknown" : this->mic_health_.status;
+        result.params["bad_channels"] = this->mic_health_.bad_channels;
+        result.params["error"] = this->mic_health_.error;
+        result.params["blocks"] = std::to_string(MIC_HEALTH_CBUF_BLOCKS);
+        nlohmann::json channels = nlohmann::json::object();
+        for (const auto &channel : this->mic_health_.channels)
+        {
+            nlohmann::json entry = nlohmann::json::object();
+            entry["mean"] = FormatVoltage(channel.mean);
+            entry["std"] = FormatVoltage(channel.std_dev);
+            entry["bad"] = channel.bad ? "1" : "0";
+            entry["reason"] = channel.reason;
+            channels[channel.channel] = entry;
+        }
+        result.params["channels"] = channels;
+        return result;
+    }
     if (cmd == "get_status")
     {
         auto result = Ok();
@@ -1272,6 +1351,9 @@ beamedge::net::ControlResult beamedge::ServerCore::Execute(const std::string &cm
             result.params["beamformer"] = this->beamformer_name_;
             result.params["no_bf_channel"] = beamedge::ADC_CHANNEL_ADDR_MAP[this->no_bf_channel_];
             result.params["no_bf_channel_index"] = std::to_string(this->no_bf_channel_);
+            result.params["mic_status"] = this->mic_health_.status.empty() ? "unknown" : this->mic_health_.status;
+            result.params["mic_bad_channels"] = this->mic_health_.bad_channels;
+            result.params["mic_error"] = this->mic_health_.error;
         }
         HybridBeamformerConfig config;
         {

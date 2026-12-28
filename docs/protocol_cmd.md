@@ -162,6 +162,7 @@ Update state:
 | `disable_scan` | `{}` | disable scan frame push |
 | `set_power_mode` | `{"mode":"balanced"}` | select running-mode performance profile: `performance`, `balanced` or `low_power` |
 | `get_status` | `{}` | running/scan/inference/power/update status |
+| `get_mic_health` | `{}` | startup microphone per-channel mean/std result |
 | `get_array_config` | `{}` | return the saved `array_config.json` as `params.array_config` |
 | `set_array_config` | `{"array_config":{...}}` | validate and persist `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | validate and persist the FIR length in `configs/fir_config.json` |
@@ -252,6 +253,9 @@ Response `params`:
 | `power_cbuf_poll_hz` | effective CBUF/algorithm polling cap in Hz |
 | `power_scan_max_hz` | effective scan update rate cap in Hz |
 | `power_inference_max_hz` | effective inference trigger rate cap in Hz |
+| `mic_status` | microphone health state: `ok`, `error` or `unknown` |
+| `mic_bad_channels` | comma-separated bad ADC channel names, empty when none |
+| `mic_error` | microphone check execution error text, empty when none |
 | `inference_ready` | `"1"` when inference is available, otherwise `"0"` |
 | `inference_tensor_length` | output tensor element count; `"0"` when unavailable |
 | `inference_format` | `"q31"` |
@@ -260,6 +264,24 @@ Response `params`:
 | `server_version` | `version` from `./version.json` |
 
 Errors: none normally.
+
+##### `get_mic_health`
+
+Request `params`: none (`{}`).
+
+Response `params`:
+
+| Field | Value | Description |
+| :--- | :--- | :--- |
+| `status` | string | microphone health state: `ok`, `error` or `unknown` |
+| `bad_channels` | string | comma-separated bad hardware channel names (`A1`-`A8`, `B1`-`B8`), empty when none |
+| `error` | string | check execution error text, empty when none |
+| `blocks` | string | number of CBUF blocks sampled (`5`) |
+| `channels` | object | per-channel entries keyed by hardware channel name |
+
+Each `channels.<name>` entry contains `mean` and `std` in volts as decimal strings, `bad` (`"1"` or `"0"`) and `reason` (comma-separated values from `mean`, `std_low`, `std_high`, `std_zero`; empty when good).
+
+The check runs once serially at server startup before worker threads start. It samples `MIC_HEALTH_CBUF_BLOCKS` (5) consecutive non-overlapping CBUF blocks, computes each channel's mean and population standard deviation, and applies cross-channel robust checks: std must stay within `0.25x` to `4x` the 16-channel median std; mean deviation from the median mean must exceed neither `0.2 V` nor `4 * 1.4826 * MAD` to be considered normal. Thresholds are defined in `core/config.h`. Results are kept in memory; `get_mic_health` returns the full result and `get_status` reports the summary fields. Errors: none normally.
 
 #### 4.6.2 Beamformer Control Commands
 

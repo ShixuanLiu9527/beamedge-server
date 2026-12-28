@@ -67,6 +67,7 @@ namespace beamedge
         void InitSystemConfigFiles(const SystemConfigFiles &config);
         bool ConfigDone() const { return this->config_done_; }
         bool RunHardwareSelfTest(std::string *error);
+        bool RunMicrophoneHealthCheck(std::string *error);
         std::shared_ptr<spdlog::logger> Logger() const { return this->server_logger_; }
         bool Run();
         void Stop();
@@ -122,6 +123,7 @@ namespace beamedge
         std::mutex mut_status_;
         std::string beamformer_name_ = "dcrcb";
         int no_bf_channel_ = 0;
+        MicHealthResult mic_health_;
 
         std::string server_version_ = "unknown";
         std::string array_config_path_;

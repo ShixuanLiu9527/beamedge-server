@@ -78,6 +78,23 @@
  */
 
 /**
+ * @defgroup Microphone health check parameters.
+ * @{
+ */
+#define MIC_HEALTH_CBUF_BLOCKS 5             /* Consecutive non-overlapping CBUF blocks sampled at startup */
+#define MIC_HEALTH_STD_LOW_RATIO 0.25        /* Flag std below this fraction of the 16-channel median std */
+#define MIC_HEALTH_STD_HIGH_RATIO 4.0        /* Flag std above this multiple of the 16-channel median std */
+#define MIC_HEALTH_MEAN_MAD_SCALE 4.0        /* Mean outlier scale relative to median absolute deviation */
+#define MIC_HEALTH_MEAN_MAD_FACTOR 1.4826    /* MAD to sigma factor for normal distribution */
+#define MIC_HEALTH_MEAN_MIN_DELTA_V 0.2      /* Minimum absolute mean deviation from median in volts */
+#define MIC_HEALTH_STD_EPSILON_V 1e-12       /* Zero-noise threshold in volts */
+#define MIC_HEALTH_BLOCK_MIN_TIMEOUT_MS 1000 /* Minimum wait time per CBUF block in milliseconds */
+#define MIC_HEALTH_BLOCK_MAX_TIMEOUT_MS 3000 /* Maximum wait time per CBUF block in milliseconds */
+/**
+ * @}
+ */
+
+/**
  * @defgroup AXI DMA buffer sizing.
  * @{
  */

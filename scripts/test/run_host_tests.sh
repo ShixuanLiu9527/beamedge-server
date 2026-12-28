@@ -14,7 +14,7 @@ COMMON_INC=(-I"${ROOT_DIR}" -I"${ROOT_DIR}/core" -I"${ROOT_DIR}/3rdparty" -I"${R
 
 echo "[host-tests] core smoke tests"
 "${CXX}" -std=c++17 -O2 -Wall -Wextra "${COMMON_INC[@]}" \
-    tests/core_smoke_tests.cpp -o "${TMP_DIR}/core_smoke_tests"
+    tests/core_smoke_tests.cpp core/hybrid/mic_health.cpp -o "${TMP_DIR}/core_smoke_tests"
 "${TMP_DIR}/core_smoke_tests"
 
 echo "[host-tests] network tests"
