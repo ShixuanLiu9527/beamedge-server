@@ -160,7 +160,8 @@
 | `read_algorithm_parameters` | `{}` | 读取当前算法参数 |
 | `enable_scan` | `{"points":"70","alt_min":"15.0"}` | 配置并开启 CBF 扫描帧推送 |
 | `disable_scan` | `{}` | 关闭扫描帧推送 |
-| `get_status` | `{}` | 运行/扫描/推理/升级状态 |
+| `set_power_mode` | `{"mode":"balanced"}` | 设置运行期功耗模式: `performance`, `balanced` 或 `low_power` |
+| `get_status` | `{}` | 运行/扫描/推理/功耗/升级状态 |
 | `get_array_config` | `{}` | 返回已保存的 `array_config.json` (`params.array_config`) |
 | `set_array_config` | `{"array_config":{...}}` | 校验并持久化 `configs/array_config.json` |
 | `set_fir_config` | `{"length":"128"}` | 校验并持久化 `configs/fir_config.json` 中的 FIR 长度 |
@@ -247,6 +248,10 @@
 | `scan_taper_sidelobe_level_db` | Chebyshev 扫描加权目标旁瓣衰减 (dB) |
 | `scan_weighting` | 扫描 SPL 频率计权: `"Z"` (不记权), `"A"` 或 `"B"` |
 | `scan_enabled` | 扫描推送开启时为 `"1"`, 否则 `"0"`; 与 `running` 相互独立 |
+| `power_mode` | 当前运行期功耗模式: `performance`, `balanced` 或 `low_power` |
+| `power_cbuf_poll_hz` | CBUF/算法轮询频率上限 (Hz) |
+| `power_scan_max_hz` | 扫描更新频率上限 (Hz) |
+| `power_inference_max_hz` | 推理触发频率上限 (Hz) |
 | `inference_ready` | 推理可用时为 `"1"`, 否则 `"0"` |
 | `inference_tensor_length` | 输出 tensor 元素个数; 不可用时 `"0"` |
 | `inference_format` | `"q31"` |
@@ -404,7 +409,7 @@
 
 响应 `params`: 无.
 
-使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
+使用当前 `wave_velocity` 更新扫描网格和频率计权选项, 并开启 CBF `SCAN_DATA` 推送. 扫描始终使用 CBF; `algorithm` 会被忽略. 扫描与主波束形成器独立控制: 如果采集流水线未运行, 则以仅扫描模式启动, 不计算主 BF 权重也不推送 `BF_DATA`; 如果主波束形成器正在运行, 则两者同时工作. 频率计权按带内 FFT 频点作用于 CBF 扫描功率; `"Z"` 表示不记权. CBF 扫描模式使用 `change_scan_taper` 选择的扫描加权. 扫描帧平均推送速率受当前功耗模式限制 (`performance` 60Hz, `balanced` 30Hz, `low_power` 10Hz). 错误: `3` 参数非法; `6` 扫描选项或扫描启动失败.
 
 ##### `disable_scan`
 
@@ -412,6 +417,22 @@
 响应 `params`: 无.
 
 关闭 `SCAN_DATA` 推送. 如果主波束形成器正在运行则不受影响; 如果主波束形成器也已关闭, 则停止采集线程和硬件. 错误: `6` 扫描停止失败.
+
+##### `set_power_mode`
+
+请求 `params`:
+
+| 参数 | 类型 | 必填 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `mode` | string | 是 | `performance`, `balanced` 或 `low_power` |
+
+响应 `params`:
+
+| 字段 | 值 | 说明 |
+| :--- | :--- | :--- |
+| `mode` | string | 已生效的功耗模式 |
+
+选择运行期功耗模式, 控制 CBUF/算法轮询、扫描更新上限和推理触发上限. 无需重启服务器即可生效; 服务器重启后恢复为 `performance`. 所有模式下 DMA descriptor 轮询保持 DMA package 更新频率的 3 倍, 避免丢帧. 没有控制客户端连接时仍生效现有的空闲挂起和 FPGA 低功耗状态. 错误: `3` 缺少或非法模式.
 
 #### 4.6.4 持久化配置命令
 
@@ -551,7 +572,7 @@ spl_dB = min_power_mdb / 1000
 - 扫描值为带限 dB SPL, 使用阵列配置中的 `sensitivity-at-1kHz-dB` 和 `op-amp-gain` 换算, 并使用 `enable_scan` 选择的频率计权 (`Z` 不记权, `A` 或 `B`); 完整换算公式及客户端转换方法见 [ADC 电压到 SPL 换算](adc_voltage_to_spl_cn.md).
 - 还原 `spl_dB` 后可按需转线性: 线性功率/声压平方比使用 `linear_power = 10^(spl_dB / 10)`, 线性声压幅度使用 `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`). 不要直接对归一化后的 `raw` 值使用 `10^(raw / ...)`.
 - 帧头 `sequence` 每个扫描帧递增.
-- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率限制为不超过 `SCAN_MAX_RATE_HZ` (60 Hz).
+- 仅在 `enable_scan` 开启扫描且存在控制客户端会话时推送; `disable_scan` 后停止. 平均推送速率受当前功耗模式扫描速率限制 (不超过 `SCAN_MAX_RATE_HZ`, 60 Hz).
 
 ## 7. INFERENCE_DATA
 

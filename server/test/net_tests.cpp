@@ -361,6 +361,36 @@ namespace
             CHECK(response["params"]["state"].get<std::string>() == "restarting");
         }
 
+        send_request(69, R"({"cmd":"set_power_mode","params":{"mode":"balanced"}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 69);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(response["ok"].get<bool>());
+            CHECK(response["params"]["mode"].get<std::string>() == "balanced");
+        }
+
+        send_request(70, R"({"cmd":"set_power_mode","params":{"mode":"unknown"}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 70);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(!response["ok"].get<bool>());
+            CHECK(response["error"].get<int>() == 3);
+        }
+
+        send_request(71, R"({"cmd":"get_status","params":{}})");
+        CHECK(read_one(&header, &payload));
+        CHECK(header.request_id == 71);
+        {
+            auto response = nlohmann::json::parse(std::string(payload.begin(), payload.end()));
+            CHECK(response["ok"].get<bool>());
+            CHECK(response["params"]["power_mode"].get<std::string>() == "balanced");
+            CHECK(response["params"]["power_cbuf_poll_hz"].get<std::string>() == "50");
+            CHECK(response["params"]["power_scan_max_hz"].get<std::string>() == "30");
+            CHECK(response["params"]["power_inference_max_hz"].get<std::string>() == "5");
+        }
+
         beamedge::net::BfDataHeader bf;
         bf.sample_rate_millihz = 10000000;
         bf.sample_count = 4;
