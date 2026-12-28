@@ -7,8 +7,9 @@
 #   beamedge_power_mode.sh status
 #
 # low:
-#   Stop, disable and mask optional desktop/wireless/printing services and
-#   block WiFi/Bluetooth radios. Invoked automatically before the server starts.
+#   Stop, disable and mask optional desktop/wireless/printing services, block
+#   WiFi/Bluetooth radios and unbind the unused HDMI controller (serial-console
+#   board). Invoked automatically before the server starts.
 # developer:
 #   Temporarily unmask and start selected optional services and unblock radios.
 #   Services remain disabled for the next boot, so low-power mode is restored
@@ -165,6 +166,12 @@ apply_low()
         systemctl set-default multi-user.target >/dev/null 2>&1 || true
     fi
     block_radios
+    # The board is serial-console only; unbind the unused HDMI controller so its
+    # power domain and clocks stay gated in both running and standby modes.
+    if [ -e /sys/bus/platform/devices/fe0a0000.hdmi/driver ] &&
+       [ -w /sys/bus/platform/drivers/dwhdmi-rockchip/unbind ]; then
+        echo fe0a0000.hdmi > /sys/bus/platform/drivers/dwhdmi-rockchip/unbind 2>/dev/null || true
+    fi
     echo "[power] low-power mode applied."
 }
 
