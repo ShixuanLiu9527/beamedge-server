@@ -94,6 +94,11 @@ PID_FILE="/run/beamedge.pid"
 if [ -d /run ] && [ -w /run ]; then
     echo $$ > "${PID_FILE}"
 fi
+# Apply the low-power service profile before starting the server.
+POWER_MODE_SCRIPT="./scripts/runtime/beamedge_power_mode.sh"
+if [ -f "${POWER_MODE_SCRIPT}" ]; then
+    bash "${POWER_MODE_SCRIPT}" low || true
+fi
 exec "${SERVER_NAME}" \
     --server-config "${SERVER_CONFIG}" \
     --fpga-config "${FPGA_CONFIG}" \

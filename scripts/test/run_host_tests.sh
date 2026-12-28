@@ -56,4 +56,10 @@ printf '{"beam_forming_array":{"array":[{"adc-channel":"B2"}],"format":{"sensiti
     --output "${TMP_DIR}/merged.json"
 grep -q 'A1' "${TMP_DIR}/merged.json"
 grep -q 'sensitivity' "${TMP_DIR}/merged.json"
+
+echo "[host-tests] board runtime script syntax"
+bash -n scripts/runtime/runtime/run_server.sh
+bash -n scripts/runtime/runtime/beamedge_power_mode.sh
+bash -n scripts/runtime/update/apply_update.sh
+bash scripts/runtime/runtime/beamedge_power_mode.sh --help >/dev/null
 echo "[host-tests] all host tests passed"

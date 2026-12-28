@@ -128,7 +128,7 @@ sudo bash ./scripts/setup/setup_all.sh         # one-key: static IP + DHCP + boo
 # sudo bash ./scripts/runtime/run_server.sh
 ```
 
-`create_run_dir.sh` writes the runtime directory to `<repo>/beamedge/` (git-ignored) and packages the server, `version.json`, `xdma.ko`, FFTW/RKNN libraries, configs and `scripts/` into it. The model path is configured in `configs/rknn_config.json`. `scripts/runtime/run_server.sh` loads `xdma.ko`, sets `LD_LIBRARY_PATH`, and passes the seven configuration files to the server.
+`create_run_dir.sh` writes the runtime directory to `<repo>/beamedge/` (git-ignored) and packages the server, `version.json`, `xdma.ko`, FFTW/RKNN libraries, configs and `scripts/` into it. The model path is configured in `configs/rknn_config.json`. `scripts/runtime/run_server.sh` loads `xdma.ko`, sets `LD_LIBRARY_PATH`, and passes the seven configuration files to the server; it also applies the low-power service profile through `scripts/runtime/beamedge_power_mode.sh`. Developers can temporarily restore optional services after login with `sudo bash ./scripts/runtime/beamedge_power_mode.sh developer` and inspect state with the `status` mode.
 
 `scripts/setup/setup_all.sh` performs plug-and-play board provisioning (static IP + dnsmasq DHCP + boot services); `build/scripts/` also contains the categorized board scripts for manual use. Board scripts are grouped under `beamedge/scripts/{runtime,setup,debug,update}/`.
 

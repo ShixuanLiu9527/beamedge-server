@@ -693,7 +693,7 @@ bash ./scripts/update/apply_update.sh --verify \
 校验内容:
 
 - 已接收 tar 包的 SHA-256 与 `UPDATE_HELLO` 中的 `sha256` 一致.
-- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
+- 压缩包所有条目都在 `beamedge/` 下, 不含 `..` 路径逃逸, 且包含 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `beamedge/configs/array_config.json`, `beamedge/scripts/update/apply_update.sh`, `beamedge/scripts/update/beamedge-update-tool`, `beamedge/scripts/runtime/run_server.sh`, `beamedge/scripts/runtime/run_updater.sh`, `beamedge/scripts/runtime/beamedge_power_mode.sh`, `beamedge/scripts/setup/beamedge-server.service.template`, `beamedge/scripts/setup/beamedge-updater.service.template`, `beamedge/xdma.ko`, 以及 `beamedge/fftw3/` 和 `beamedge/rknpu2/` 下的文件.
 - `beamedge/version.json` 是合法 JSON, 包含可解析的 `version`, `arch` 为 `aarch64`, 以及 `kernel_vermagic`.
 - 已安装版本信息存在时, `kernel_vermagic` 与已安装值一致 (优先取已安装 `version.json`, 缺失时从已安装 `xdma.ko` 提取).
 - 只比较 `configs/hardware/fpga_config.json`: 板端文件和包内文件都按 JSON 解析后比较键值语义, 忽略空白, 换行, 缩进格式和对象 key 顺序. 这是唯一与硬件绑定的配置; 其他配置文件不校验, 也不会被替换, 但 `configs/array_config.json` 会在应用阶段部分更新: 替换包内 `beam_forming_array.format` 和 `beam_forming_array.info` 部分, 保留板端 `beam_forming_array.array` 阵列几何参数. 包内 array 配置必须包含合法的 `beam_forming_array.format`, `info` 和 `array`; 板端已存在 array 配置时必须包含 `beam_forming_array.array`. `fpga_config.json` 缺失, 非法或不一致会同时拒绝升级和降级; 如果 `update_prepare` 带 `force`, 则跳过该一致性比较, 包内配置会校验为合法 JSON 并在应用阶段安装.
@@ -702,7 +702,7 @@ bash ./scripts/update/apply_update.sh --verify \
 
 - 再次校验升级包并持有 `.update/lock`, 同时校验新 updater 二进制 (`--help`) 和两个服务单元模板.
 - 如果 `beamedge-server.service` 或 `beamedge-updater.service` 处于活动状态则使用 systemd 模式; 否则使用手动模式, 通过 `/run/beamedge.pid` 和 `/run/beamedge-updater.pid` 启停, 并通过 `run_server.sh` / `run_updater.sh` 重启.
-- 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
+- 备份当前 `beamedge/server`, `beamedge/beamedge-updater`, `beamedge/version.json`, `configs/array_config.json`, updater 文件, `run_server.sh`, `run_updater.sh`, `beamedge_power_mode.sh`, `xdma.ko`, `fftw3/`, `rknpu2/` 以及发生变化的服务单元 (force 模式还包括 `configs/hardware/fpga_config.json`) 到 `.update/backup-<timestamp>-<from_version>.bak/`.
 - 停止 server 和 updater, 原子替换两个二进制、脚本、运行时文件、配置和服务单元, 执行 `systemctl daemon-reload`, 启用 updater 服务, 然后启动 updater 和 server.
 - 最多等待 30 秒直到两个服务/PID 存活且控制端口与升级端口可建立 TCP 连接, 然后要求两个主 PID 在稳定窗口内保持不变并持续健康 (默认 5 秒, 可用 `BEAMEDGE_HEALTH_STABILITY_SECONDS` 调整), 用于捕获"先监听后崩溃"的程序.
 - force 模式下如果未枚举到 Xilinx PCIe 设备, 启动前尝试 `/sys/bus/pci/rescan`; 如果 PCIe 无法枚举或健康检查失败, 记录强制更新已完成, 并在 `beamedge-server.service` 已启用时重启系统.

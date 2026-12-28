@@ -88,7 +88,8 @@ beamedge/
 └── scripts/
     ├── runtime/
     │   ├── run_server.sh     # Server startup script
-    │   └── run_updater.sh    # Updater startup script
+    │   ├── run_updater.sh    # Updater startup script
+    │   └── beamedge_power_mode.sh # Low-power / developer service profile
     ├── setup/
     │   ├── setup_all.sh      # One-key setup: static IP + DHCP + boot services
     │   ├── net_config.sh     # Static IP configuration
