@@ -62,7 +62,7 @@ namespace
             if (devnull > STDERR_FILENO)
                 close(devnull);
         }
-        const struct timespec delay = {0, 500000000};
+        const struct timespec delay = {0, 200000000};
         nanosleep(&delay, nullptr);
         if (systemd_active && systemctl_path != nullptr)
         {

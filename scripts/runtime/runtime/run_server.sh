@@ -75,7 +75,12 @@ else
     exit 1
 fi
 echo -e "${GREEN}DONE${NC}"
-sleep 1
+# Wait briefly for devtmpfs/udev to expose the XDMA character device instead of
+# a fixed sleep; it is normally present before the shell continues.
+for _ in $(seq 1 20); do
+    [ -c /dev/xdma0_user ] && break
+    sleep 0.05
+done
 # Change environment path
 export LD_LIBRARY_PATH="${FFTW_LIB_DIR}":$LD_LIBRARY_PATH
 export LD_LIBRARY_PATH="${RKNPU2_LIB_DIR}":$LD_LIBRARY_PATH
@@ -89,7 +94,6 @@ echo -e "  FPGA: ${BLUE}${FPGA_CONFIG}${NC}"
 echo -e "  Beam Forming array: ${BLUE}${ARRAY_CONFIG}${NC}"
 echo -e "  FIR Filter Bank: ${BLUE}${FIR_CONFIG}${NC}"
 echo -e ""
-sleep 1
 PID_FILE="/run/beamedge.pid"
 if [ -d /run ] && [ -w /run ]; then
     echo $$ > "${PID_FILE}"

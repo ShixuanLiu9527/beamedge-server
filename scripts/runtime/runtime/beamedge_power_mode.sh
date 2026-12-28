@@ -104,18 +104,66 @@ block_radios()
 
 apply_low()
 {
-    local unit
-    # Stop sockets first so socket activation cannot respawn stopped services.
-    for unit in "${SOCKETS[@]}" "${SERVICES[@]}"; do
-        if unit_known "${unit}"; then
-            systemctl stop "${unit}" >/dev/null 2>&1 || true
-            systemctl disable "${unit}" >/dev/null 2>&1 || true
-            if is_masked_unit "${unit}"; then
-                systemctl mask "${unit}" >/dev/null 2>&1 || true
-            fi
-        fi
-    done
-    systemctl set-default multi-user.target >/dev/null 2>&1 || true
+    # Query all units in one systemctl call and only touch units whose state
+    # still needs changing. Batch stop/disable/mask as well: on RK3568 each
+    # individual systemctl disable/mask invocation takes 0.7-2.3 s, so calling
+    # them per unit on every server start made startup/wake take tens of seconds.
+    local line id="" load_state="" active_state="" unit_file_state=""
+    local -a stop_units=()
+    local -a disable_units=()
+    local -a mask_units=()
+    local output default_target
+
+    output="$( { systemctl show -p Id -p LoadState -p ActiveState -p UnitFileState \
+        "${SOCKETS[@]}" "${SERVICES[@]}" 2>/dev/null || true; printf '\n'; } )"
+    while IFS= read -r line || [ -n "${line}" ]; do
+        case "${line}" in
+            Id=*) id="${line#Id=}" ;;
+            LoadState=*) load_state="${line#LoadState=}" ;;
+            ActiveState=*) active_state="${line#ActiveState=}" ;;
+            UnitFileState=*) unit_file_state="${line#UnitFileState=}" ;;
+            "")
+                if [ -n "${id}" ] && [ "${load_state}" != "not-found" ]; then
+                    case "${active_state}" in
+                        active|activating|reloading)
+                            stop_units+=("${id}")
+                            ;;
+                    esac
+                    if [ "${load_state}" != "masked" ] &&
+                       [ "${unit_file_state}" != "masked" ] &&
+                       [ "${unit_file_state}" != "masked-runtime" ]; then
+                        case "${unit_file_state}" in
+                            ""|disabled|static|generated|transient|bad) ;;
+                            *)
+                                disable_units+=("${id}")
+                                ;;
+                        esac
+                        if is_masked_unit "${id}"; then
+                            mask_units+=("${id}")
+                        fi
+                    fi
+                fi
+                id=""
+                load_state=""
+                active_state=""
+                unit_file_state=""
+                ;;
+        esac
+    done <<< "${output}"
+
+    if [ "${#stop_units[@]}" -gt 0 ]; then
+        systemctl stop "${stop_units[@]}" >/dev/null 2>&1 || true
+    fi
+    if [ "${#disable_units[@]}" -gt 0 ]; then
+        systemctl disable "${disable_units[@]}" >/dev/null 2>&1 || true
+    fi
+    if [ "${#mask_units[@]}" -gt 0 ]; then
+        systemctl mask "${mask_units[@]}" >/dev/null 2>&1 || true
+    fi
+    default_target="$(systemctl get-default 2>/dev/null || true)"
+    if [ "${default_target}" != "multi-user.target" ]; then
+        systemctl set-default multi-user.target >/dev/null 2>&1 || true
+    fi
     block_radios
     echo "[power] low-power mode applied."
 }
