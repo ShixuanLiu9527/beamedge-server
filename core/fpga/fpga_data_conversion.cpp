@@ -61,6 +61,7 @@ bool beamedge::FPGACircularBuffer2Frames(beamedge::AlignedBufferDMA *buffer, bea
     uint32_t header_ptr = 0, tailer_ptr = ADC_FRAME_HALF_WORD_SIZE - 2;
     adc_data->_channel_data.clear();
     adc_data->_channel_data.resize(ADC_CHANNEL_NUMBER);
+    /* ADC samples are real; size channel buffers once instead of growing them. */
     const uint32_t frame_count = vector_size >= static_cast<ssize_t>(ADC_FRAME_HALF_WORD_SIZE)
                                      ? static_cast<uint32_t>((vector_size - ADC_FRAME_HALF_WORD_SIZE) / ADC_FRAME_HALF_WORD_SIZE + 1)
                                      : 0U;

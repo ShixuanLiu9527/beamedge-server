@@ -28,6 +28,7 @@ bool beamedge::BeamFormingElement::RunDFT()
     RUNTIME_CHECK(!this->adc_channel.empty(), "bf", "Cannot do FFT in an empty element");
     const size_t N = this->element_signal_time_domain.size();
     RUNTIME_CHECK(N > 0, "bf", "Signal is empty");
+    /* Cache the Hamming window once per element and FFT length. */
     if (this->window_cache.size() != N)
     {
         this->window_cache.resize(N);
@@ -51,9 +52,11 @@ bool beamedge::BeamFormingElement::RunDFT()
     if (!this->fft_manager)
         this->fft_manager = std::make_unique<beamedge::FFTWManagerReal>();
     this->fft_manager->SetPoints(N);
+    /* Fuse mean removal and windowing into the real FFT input buffer. */
     double *fft_input = this->fft_manager->InputBuffer();
     for (size_t i = 0; i < N; ++i)
         fft_input[i] = (this->element_signal_time_domain[i] - mean) * this->window_cache[i];
+    /* r2c returns the spectrum directly as bins 0..N/2. */
     const std::complex<double> *fft_output = this->fft_manager->Execute();
     const uint64_t output_points = this->fft_manager->OutputPoints();
     if (this->element_signal_frequency_domain_eigen.rows() != static_cast<Eigen::Index>(output_points))

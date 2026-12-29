@@ -200,6 +200,7 @@ void beamedge::FFTWManagerReal::SetPoints(uint64_t N)
     PARAM_CHECK(N > 0, "dsp", " Invalid real FFT point count.");
     if (this->fft_points == N)
         return;
+    /* Each element owns its plan and buffers; planner create/destroy is shared-locked. */
     std::lock_guard<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
     this->FreeBuffers();
     this->fft_input = static_cast<double *>(fftw_malloc(sizeof(double) * N));
@@ -222,6 +223,7 @@ const std::complex<double> *beamedge::FFTWManagerReal::Execute()
 {
     PARAM_CHECK(this->fft_plan != nullptr && this->fft_input != nullptr && this->fft_output != nullptr,
                 "dsp", " Real FFT plan or buffers are NULL.");
+    /* Per-thread buffers make concurrent execution across channel workers safe. */
     fftw_execute(this->fft_plan);
     return reinterpret_cast<const std::complex<double> *>(this->fft_output);
 }
