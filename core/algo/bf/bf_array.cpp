@@ -59,9 +59,9 @@ bool beamedge::BeamFormingElement::RunDFT()
     /* r2c returns the spectrum directly as bins 0..N/2. */
     const std::complex<double> *fft_output = this->fft_manager->Execute();
     const uint64_t output_points = this->fft_manager->OutputPoints();
-    if (this->element_signal_frequency_domain_eigen.rows() != static_cast<Eigen::Index>(output_points))
-        this->element_signal_frequency_domain_eigen.resize(static_cast<Eigen::Index>(output_points), 1);
-    std::memcpy(this->element_signal_frequency_domain_eigen.data(),
+    if (this->spectrum.rows() != static_cast<Eigen::Index>(output_points))
+        this->spectrum.resize(static_cast<Eigen::Index>(output_points), 1);
+    std::memcpy(this->spectrum.data(),
                 fft_output,
                 output_points * sizeof(std::complex<double>));
     return true;
@@ -293,7 +293,7 @@ void beamedge::BeamFormingArray::GetArraySignalMatrix(Eigen::MatrixXcd *signal_m
                 [this, i, &signal_matrix]()
                 {
                     this->element_array[i].RunDFT();
-                    signal_matrix->row(i) = this->element_array[i].element_signal_frequency_domain_eigen.transpose();
+                    signal_matrix->row(i) = this->element_array[i].spectrum.transpose();
                 }));
         }
         beamedge::WaitForAllFutures(futures);

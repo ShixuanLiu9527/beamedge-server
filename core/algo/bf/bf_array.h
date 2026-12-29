@@ -35,8 +35,8 @@ namespace beamedge
         double fs = 0.0;            /* sampling frequency for this signal, unit: Hz */
         double sampling_time = 0.0; /* sampling time for this signal, unit: sec */
 
-        std::vector<double> element_signal_time_domain;          /* raw real ADC data */
-        Eigen::VectorXcd element_signal_frequency_domain_eigen; /* First half in frequency domain */
+        std::vector<double> element_signal_time_domain; /* raw real ADC data */
+        Eigen::VectorXcd spectrum;                      /* first half in frequency domain */
 
         BeamFormingElement();
 
@@ -54,7 +54,7 @@ namespace beamedge
         /**
          * @brief FFT for the signal: this->element_signal_time_domain
          *
-         * @note this->element_signal_time_domain (Size: N) ---> DFT ---> this->element_signal_frequency_domain_eigen (size: (N/2+1, 1)).
+         * @note this->element_signal_time_domain (Size: N) ---> DFT ---> this->spectrum (size: (N/2+1, 1)).
          */
         bool RunDFT();
 
