@@ -9,7 +9,7 @@ error codes are defined in [Protocol](protocol_cmd.md).
 | Concept | Port / interface | Effect |
 | :--- | :--- | :--- |
 | Running modes | `8080` control `set_power_mode` | Change worker polling, scan and inference rates. The FPGA stays powered and running. |
-| Low-power service profile | `scripts/runtime/beamedge_power_mode.sh low` | Stop, disable and mask non-server services, unload WiFi/Bluetooth modules and disarm HDMI. Applied automatically on every server start and when entering standby. |
+| Low-power service profile | `scripts/runtime/beamedge_power_mode.sh low` | Stop, disable and mask non-server services, unload WiFi/Bluetooth modules, unbind USB host controllers and disarm HDMI. Applied automatically on every server start and when entering standby. |
 | Standby mode | `8081` updater commands | Power off the FPGA/sampling board, stop the server, unload `xdma`, remove the PCIe endpoint and put the SoC into a reversible low-power state. |
 
 Running modes, the low-power service profile and standby mode are separate
@@ -86,6 +86,12 @@ Additional actions:
   `kerneloops`;
 - blocks WiFi/Bluetooth radios with `rfkill` and turns NetworkManager WiFi off;
 - unloads the `8723du` and `rtk_btusb` kernel modules;
+- unbinds the unused USB host controllers (`ehci-platform` for `fd800000.usb`
+  and `fd880000.usb`, `ohci-platform` for `fd840000.usb` and `fd8c0000.usb`,
+  and `dwc3-of-simple` for `usbhost` and `usbdrd`) because the board uses
+  Ethernet and the FPGA PCIe endpoint only; `rockchip-usb2phy` stays bound so
+  `developer` mode can rebind the controllers, while the USB 5V regulator
+  remains enabled by the board device tree;
 - unbinds the unused HDMI controller (`fe0a0000.hdmi` from `dwhdmi-rockchip`)
   because the board uses the serial console only;
 - sets the default systemd target to `multi-user.target`;
@@ -98,13 +104,14 @@ Server-related services remain untouched: `beamedge-server`,
 
 ### 3.2 `developer` Mode
 
-`developer` temporarily loads the WiFi/Bluetooth modules and restores selected
-services:
+`developer` temporarily rebinds the USB host controllers for USB-related
+targets, loads the WiFi/Bluetooth modules and restores selected services:
 
-- `wifi`: loads `8723du`, unblocks WiFi, starts `wpa_supplicant.service` and
-  enables NetworkManager WiFi;
-- `bluetooth`: loads `rtk_btusb`, unblocks Bluetooth and starts
-  `bluetooth.service`/`blueman-mechanism.service`;
+- `wifi`: rebinds the USB host controllers, loads `8723du`, unblocks WiFi,
+  starts `wpa_supplicant.service` and enables NetworkManager WiFi;
+- `bluetooth`: rebinds the USB host controllers, loads `rtk_btusb`, unblocks
+  Bluetooth and starts `bluetooth.service`/`blueman-mechanism.service`;
+- `usb`: rebinds the USB host controllers and starts `usbdevice.service`;
 - targets: `all`, `lightdm`, `getty`, `bluetooth`, `wifi`, `cups`, `avahi`,
   `modemmanager`, `rpcbind`, `nfs`, `triggerhappy`, `kerneloops`, `vsftpd`,
   `ssh`, `ntp`, `cron`, `syslog`, `unattended`, `snapd`, `accounts`, `usb`,
@@ -112,7 +119,8 @@ services:
 - without arguments, `all` restores all of the above targets.
 
 `developer` changes are temporary; the next server start, standby entry or boot
-returns to the `low` profile. `status` prints unit and radio state.
+returns to the `low` profile, including unbinding the USB host controllers.
+`status` prints unit, USB host controller and radio state.
 
 ## 4. FPGA and SoC Standby Mode (port 8081)
 
@@ -153,14 +161,16 @@ Status fields (all values are strings):
   - DMC devfreq governor `powersave` (324 MHz minimum on RK3568);
   - NPU driver unbound to power down `pd_npu`;
   - HDMI controller unbound (`pd_vo` off);
-  - `8723du` and `rtk_btusb` modules unloaded.
+  - `8723du` and `rtk_btusb` modules unloaded and USB host controllers
+    unbound; `rockchip-usb2phy` remains bound.
 - `exit_standby`: restores saved CPU/DMC governors and NPU driver binding,
   drives the GPIO high, waits for FPGA configuration, rescans PCIe to
   re-enumerate the endpoint and assign BARs, starts `beamedge-server` (which
   reloads `xdma`) and waits for `/dev/xdma0_user` and port `8080`.
-  WiFi/Bluetooth modules and all other non-server services stay disabled until
-  explicitly loaded/started by `beamedge_power_mode.sh developer`; HDMI remains
-  unbound because the board is serial-console only.
+  WiFi/Bluetooth modules, USB host controllers and all other non-server
+  services stay disabled until explicitly loaded/started/bound by
+  `beamedge_power_mode.sh developer`; HDMI remains unbound because the board is
+  serial-console only.
 - `restart_fpga`: runs the `enter_standby` sequence followed by the
   `exit_standby` sequence.
 - Transitions run asynchronously on the updater. A command returns immediately

@@ -8,15 +8,17 @@
 #
 # low:
 #   Stop, disable and mask every system service/socket/timer not required by
-#   the server, block WiFi/Bluetooth radios, unload the WiFi/Bluetooth modules
-#   and unbind the unused HDMI controller (serial-console board). Invoked
-#   automatically before the server starts.
+#   the server, block WiFi/Bluetooth radios, unload the WiFi/Bluetooth modules,
+#   unbind the unused USB host controllers and unbind the unused HDMI
+#   controller (serial-console board). Invoked automatically before the
+#   server starts and when entering standby.
 # developer:
-#   Temporarily load the WiFi/Bluetooth modules, unmask and start selected
-#   optional services and unblock radios. Low-power mode is restored on the
-#   next boot or server start.
+#   Temporarily load the WiFi/Bluetooth modules, bind the USB host controllers
+#   for USB-related targets, unmask and start selected optional services and
+#   unblock radios. Low-power mode is restored on the next boot or server
+#   start.
 # status:
-#   Show current unit and radio state.
+#   Show current unit, USB host controller and radio state.
 
 set -u -o pipefail
 
@@ -99,9 +101,11 @@ usage()
 Usage: $0 {low|developer|status} [target...]
 
 Modes:
-  low        stop, disable and mask optional services; block WiFi/Bluetooth radios
-  developer  temporarily unmask/start selected services and unblock radios
-  status     show current service and rfkill status
+  low        stop, disable and mask optional services; unload WiFi/Bluetooth;
+             unbind unused USB host controllers
+  developer  temporarily bind USB host controllers, unmask/start selected
+             services and unblock radios
+  status     show current service, USB host controller and rfkill status
 
 Developer targets (default: all):
   all, lightdm, getty, bluetooth, wifi, cups, avahi,
@@ -176,6 +180,78 @@ wait_for_path()
     return 1
 }
 
+# The board uses Ethernet and the FPGA PCIe endpoint only. Unbind the USB host
+# controllers in low-power mode to gate their clocks and avoid enumerating the
+# on-board WiFi module. rockchip-usb2phy is intentionally left bound: its
+# driver does not clean up the otg_mode sysfs group on remove, so rebinding it
+# fails with a duplicate-sysfs error. Unbinding dwc3-of-simple removes its
+# child dwc3 controller and root hubs automatically.
+unbind_platform_device()
+{
+    local driver="$1" device="$2"
+    local dev_path="/sys/bus/platform/devices/${device}"
+    local unbind_path="/sys/bus/platform/drivers/${driver}/unbind"
+    if [ ! -e "${dev_path}/driver" ]; then
+        return 0
+    fi
+    if [ ! -w "${unbind_path}" ]; then
+        echo "[power] warning: cannot unbind ${device} from ${driver}" >&2
+        return 1
+    fi
+    if ! echo "${device}" > "${unbind_path}" 2>/dev/null; then
+        echo "[power] warning: failed to unbind ${device} from ${driver}" >&2
+        return 1
+    fi
+    return 0
+}
+
+bind_platform_device()
+{
+    local driver="$1" device="$2"
+    local dev_path="/sys/bus/platform/devices/${device}"
+    local bind_path="/sys/bus/platform/drivers/${driver}/bind"
+    if [ ! -e "${dev_path}" ] || [ -e "${dev_path}/driver" ]; then
+        return 0
+    fi
+    if [ ! -w "${bind_path}" ]; then
+        echo "[power] warning: cannot bind ${device} to ${driver}" >&2
+        return 1
+    fi
+    if ! echo "${device}" > "${bind_path}" 2>/dev/null; then
+        echo "[power] warning: failed to bind ${device} to ${driver}" >&2
+        return 1
+    fi
+    return 0
+}
+
+unbind_usb_hosts()
+{
+    local device
+    for device in fd800000.usb fd880000.usb; do
+        unbind_platform_device ehci-platform "${device}" || true
+    done
+    for device in fd840000.usb fd8c0000.usb; do
+        unbind_platform_device ohci-platform "${device}" || true
+    done
+    for device in usbhost usbdrd; do
+        unbind_platform_device dwc3-of-simple "${device}" || true
+    done
+}
+
+bind_usb_hosts()
+{
+    local device
+    for device in usbdrd usbhost; do
+        bind_platform_device dwc3-of-simple "${device}" || true
+    done
+    for device in fd800000.usb fd880000.usb; do
+        bind_platform_device ehci-platform "${device}" || true
+    done
+    for device in fd840000.usb fd8c0000.usb; do
+        bind_platform_device ohci-platform "${device}" || true
+    done
+}
+
 apply_low()
 {
     # Query all units in one systemctl call and only touch units whose state
@@ -243,6 +319,9 @@ apply_low()
     # developer mode loads these modules again.
     unload_module 8723du || true
     unload_module rtk_btusb || true
+    # The board has no server-related USB devices; keep the host controllers
+    # unbound until developer mode explicitly requests USB, WiFi or Bluetooth.
+    unbind_usb_hosts
     # The board is serial-console only; unbind the unused HDMI controller so its
     # power domain and clocks stay gated in both running and standby modes.
     if [ -e /sys/bus/platform/devices/fe0a0000.hdmi/driver ] &&
@@ -315,6 +394,13 @@ apply_developer()
         done
         return 1
     }
+
+    # WiFi/Bluetooth modules are attached over USB and USB devices need the
+    # host controllers, which low-power mode unbinds. Restore them before
+    # loading modules or starting USB-related services.
+    if want usb || want wifi || want bluetooth; then
+        bind_usb_hosts
+    fi
 
     if want lightdm; then
         start_units lightdm.service
@@ -401,7 +487,7 @@ apply_developer()
 
 show_status()
 {
-    local unit active enabled
+    local unit active enabled device usb_bound=0 usb_unbound=0
     echo "[power] service status:"
     for unit in "${SOCKETS[@]}" "${SERVICES[@]}" "${TIMERS[@]}" "${MAINT_SERVICES[@]}"; do
         if unit_known "${unit}"; then
@@ -410,6 +496,16 @@ show_status()
             printf "  %-30s active=%-10s enabled=%s\n" "${unit}" "${active:-unknown}" "${enabled:-unknown}"
         fi
     done
+    for device in fd800000.usb fd880000.usb fd840000.usb fd8c0000.usb usbhost usbdrd; do
+        if [ -e "/sys/bus/platform/devices/${device}" ]; then
+            if [ -e "/sys/bus/platform/devices/${device}/driver" ]; then
+                usb_bound=$((usb_bound + 1))
+            else
+                usb_unbound=$((usb_unbound + 1))
+            fi
+        fi
+    done
+    echo "[power] USB host controllers: bound=${usb_bound} unbound=${usb_unbound}"
     echo "[power] rfkill:"
     if command -v rfkill >/dev/null 2>&1; then
         rfkill list 2>/dev/null || true
