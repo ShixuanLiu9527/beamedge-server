@@ -880,7 +880,7 @@ bool beamedge::ServerCore::RunMicrophoneHealthCheck(std::string *error)
     bool ok = false;
     {
         std::lock_guard<std::mutex> lock(this->mut_bf_); /* LOCK */
-        ok = this->beamformer_.RunMicrophoneHealthCheck(config.fs, &result, &check_error);
+        ok = this->beamformer_.RunMicrophoneHealthCheck(config, &result, &check_error);
     }
     if (!ok)
     {
