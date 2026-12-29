@@ -11,7 +11,9 @@ bool beamedge::HybridBeamformer::RunHardwareSelfTest(std::string *error)
     return beamedge::RunFPGAHardwareSelfTest(this->controller.get(), error);
 }
 
-bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthResult *result, std::string *error)
+bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(const HybridBeamformerConfig &config,
+                                                          MicHealthResult *result,
+                                                          std::string *error)
 {
     if (result == nullptr)
     {
@@ -30,6 +32,7 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthRe
             *error = result->error;
         return false;
     }
+    const double fs = config.fs;
     if (!std::isfinite(fs) || fs <= 0.0)
     {
         result->status = "error";
@@ -39,12 +42,12 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthRe
         return false;
     }
 
-    std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
     bool hardware_touched = false;
     auto cleanup = [&]()
     {
         if (!hardware_touched)
             return;
+        std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
         try
         {
             if (!this->ResetHardwareBeamformer())
@@ -75,10 +78,11 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthRe
     try
     {
         hardware_touched = true;
-        if (!this->ResetHardwareBeamformer())
-            return fail("failed to reset FPGA hardware");
-        if (!beamedge::FPGA_API__ADC__StartADC(this->controller.get(), fs))
-            return fail("failed to start ADC");
+        /* CBUF refresh depends on the full FPGA acquisition path (DMA, predelay,
+         * FIR and ADC) being started, so reuse the normal start sequence and
+         * suppress the no-client idle suspend until the blocks are sampled. */
+        if (!this->StartBeamformerWithConfiguration(config, false))
+            return fail("failed to start FPGA acquisition");
 
         const uint32_t cbuf_points = this->controller->dev__circular_buffer.SignalPoints();
         if (cbuf_points == 0)
@@ -94,21 +98,29 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(double fs, MicHealthRe
         std::vector<uint64_t> counts(ADC_CHANNEL_NUMBER, 0);
         for (int block = 0; block < MIC_HEALTH_CBUF_BLOCKS; ++block)
         {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            SignalData signal;
             bool refreshed = false;
-            while (std::chrono::steady_clock::now() < deadline)
+            bool read_ok = false;
             {
-                if (this->controller->dev__circular_buffer.Refreshed())
+                std::lock_guard<std::mutex> fpga_lock(this->mut_fpga); /* LOCK */
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+                while (std::chrono::steady_clock::now() < deadline)
                 {
-                    refreshed = true;
-                    break;
+                    if (this->controller->dev__circular_buffer.Refreshed())
+                    {
+                        refreshed = true;
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (refreshed)
+                {
+                    read_ok = beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &signal);
+                }
             }
             if (!refreshed)
                 return fail("timeout waiting for CBUF block " + std::to_string(block));
-            SignalData signal;
-            if (!beamedge::FPGA_API__CBUF__ReadCircularBuffer(this->controller.get(), &signal))
+            if (!read_ok)
                 return fail("failed to read CBUF block " + std::to_string(block));
             if (signal._channel_data.size() < ADC_CHANNEL_NUMBER)
                 return fail("short CBUF channel data in block " + std::to_string(block));
@@ -255,7 +267,8 @@ bool beamedge::HybridBeamformer::ResumeFpgaFromIdle()
     return true;
 }
 
-bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge::HybridBeamformerConfig &config)
+bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge::HybridBeamformerConfig &config,
+                                                                  bool suspend_if_idle)
 {
     PARAM_CHECK(this->ConfigDone() && this->bf != nullptr && this->bf->ConfigDone(),
                 "hybrid_bf", " Config not complete.");
@@ -397,7 +410,7 @@ bool beamedge::HybridBeamformer::StartBeamformerWithConfiguration(const beamedge
         retval &= beamedge::FPGA_API__ADC__StartADC(this->controller.get(), config.fs);
     }
     RUNTIME_CHECK(retval, "hybrid_bf", " Cannot start beam former with config");
-    if (!this->HasActiveConsumer())
+    if (suspend_if_idle && !this->HasActiveConsumer())
         this->SuspendFpgaForIdle();
     /* Save target only after a successful start for ReDirect() rollback. */
     {

@@ -87,7 +87,8 @@ namespace beamedge
         std::unique_ptr<FaultDetector> fault_detector; /* inference / fault detection */
 
         /** @brief Start beam former (hardware & algorithm). */
-        bool StartBeamformerWithConfiguration(const HybridBeamformerConfig &config);
+        bool StartBeamformerWithConfiguration(const HybridBeamformerConfig &config,
+                                              bool suspend_if_idle = true);
 
         /** @brief Start acquisition/hardware and worker threads with main BF enabled or disabled. */
         bool StartEngine(const HybridBeamformerConfig &config, bool enable_bf);
@@ -278,11 +279,14 @@ namespace beamedge
         /**
          * @brief Run the startup serial microphone health check.
          *
-         * Samples MIC_HEALTH_CBUF_BLOCKS consecutive non-overlapping CBUF blocks
-         * at fs, computes each channel's mean/std and evaluates bad channels.
+         * Configures the FPGA acquisition path, samples MIC_HEALTH_CBUF_BLOCKS
+         * consecutive non-overlapping CBUF blocks at config.fs, computes each
+         * channel's mean/std and evaluates bad channels, then resets the FPGA.
          * Must be called before run() starts the worker threads.
          */
-        bool RunMicrophoneHealthCheck(double fs, MicHealthResult *result, std::string *error);
+        bool RunMicrophoneHealthCheck(const HybridBeamformerConfig &config,
+                                      MicHealthResult *result,
+                                      std::string *error);
 
         /**
          * @brief Set optional result consumers.
