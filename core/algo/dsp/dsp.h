@@ -15,11 +15,12 @@
 
 namespace beamedge
 {
+    /** @brief Shared FFTW planner lock (FFTW planning is not thread-safe). */
+    std::mutex &FFTWPlannerMutex();
+
     class FFTWManagerComplex
     {
     private:
-        static std::mutex fftw_mtx; /* global lock */
-
         std::atomic<bool> fft_forward;        /* true: DFT backward, false: DFT forward */
         std::atomic<uint64_t> fft_points;     /* data size = N */
         fftw_complex *fft_input, *fft_output; /* input & output memory */
@@ -56,6 +57,33 @@ namespace beamedge
          * @param output output data buffer.
          */
         void DoDFT(const void *input, void *output);
+    };
+
+    /**
+     * @brief Real-to-complex FFT manager for real time-domain data.
+     *
+     * Input: N doubles. Output: N / 2 + 1 complex bins.
+     */
+    class FFTWManagerReal
+    {
+    private:
+        uint64_t fft_points = 0;
+        double *fft_input = nullptr;
+        fftw_complex *fft_output = nullptr;
+        fftw_plan fft_plan = nullptr;
+
+        void FreeBuffers() noexcept;
+
+    public:
+        FFTWManagerReal() = default;
+        ~FFTWManagerReal();
+        FFTWManagerReal(const FFTWManagerReal &) = delete;
+        FFTWManagerReal &operator=(const FFTWManagerReal &) = delete;
+
+        void SetPoints(uint64_t N);
+        double *InputBuffer();
+        const std::complex<double> *Execute();
+        uint64_t OutputPoints() const { return this->fft_points / 2 + 1; }
     };
 
     /** @brief Convert Eigen column vector to std::vector. */

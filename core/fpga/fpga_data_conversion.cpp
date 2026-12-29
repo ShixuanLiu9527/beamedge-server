@@ -40,7 +40,7 @@ void beamedge::SignalData::ToCSV(const std::string &output_file)
         file << ",";
         for (size_t channel = 0; channel < channel_number; ++channel)
         {
-            file << this->_channel_data[channel][point].real();
+            file << this->_channel_data[channel][point];
 
             if (channel != channel_number - 1)
             {
@@ -61,34 +61,31 @@ bool beamedge::FPGACircularBuffer2Frames(beamedge::AlignedBufferDMA *buffer, bea
     uint32_t header_ptr = 0, tailer_ptr = ADC_FRAME_HALF_WORD_SIZE - 2;
     adc_data->_channel_data.clear();
     adc_data->_channel_data.resize(ADC_CHANNEL_NUMBER);
+    /* ADC samples are real; size channel buffers once instead of growing them. */
+    const uint32_t frame_count = vector_size >= static_cast<ssize_t>(ADC_FRAME_HALF_WORD_SIZE)
+                                     ? static_cast<uint32_t>((vector_size - ADC_FRAME_HALF_WORD_SIZE) / ADC_FRAME_HALF_WORD_SIZE + 1)
+                                     : 0U;
     for (uint32_t i = 0; i < ADC_CHANNEL_NUMBER; i++)
-        adc_data->_channel_data[i].reserve(vector_size / ADC_FRAME_HALF_WORD_SIZE + 1);
-    while ((tailer_ptr + 1) < vector_size)
+        adc_data->_channel_data[i].assign(frame_count, 0.0);
+    /* Apply the same cyclic shift as RotateCircularBuffer() while filling. */
+    const uint32_t shift = (frame_count > 0 && point_pos_cbf < frame_count - 1) ? point_pos_cbf + 1 : 0U;
+    for (uint32_t frame = 0; frame < frame_count; ++frame)
     {
-        if ((header_ptr + 1) < vector_size && (tailer_ptr + 1) < vector_size)
-        {
-            uint16_t header_l = raw_buffer_data[header_ptr];
-            uint16_t header_h = raw_buffer_data[header_ptr + 1];
-            uint16_t tailer_l = raw_buffer_data[tailer_ptr];
-            uint16_t tailer_h = raw_buffer_data[tailer_ptr + 1];
-            RUNTIME_CHECK(IS_FRAME_HEADER(header_l, header_h) && IS_FRAME_TAILER(tailer_l, tailer_h), "fpga", " Error memory data.");
-            /* Receive Data */
-            for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ch++)
-            {
-                adc_data->_channel_data[ch].emplace_back(std::complex<double>(
-                    beamedge::q15_adc_u16_to_real(raw_buffer_data[header_ptr + ch + 2], v_scale),
-                    0.0));
-            }
-            frame_parsed_size++;
-        }
+        uint16_t header_l = raw_buffer_data[header_ptr];
+        uint16_t header_h = raw_buffer_data[header_ptr + 1];
+        uint16_t tailer_l = raw_buffer_data[tailer_ptr];
+        uint16_t tailer_h = raw_buffer_data[tailer_ptr + 1];
+        RUNTIME_CHECK(IS_FRAME_HEADER(header_l, header_h) && IS_FRAME_TAILER(tailer_l, tailer_h), "fpga", " Error memory data.");
+        const uint32_t dest = (frame + frame_count - shift) % frame_count;
+        for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ch++)
+            adc_data->_channel_data[ch][dest] =
+                beamedge::q15_adc_u16_to_real(raw_buffer_data[header_ptr + ch + 2], v_scale);
         header_ptr += ADC_FRAME_HALF_WORD_SIZE;
         tailer_ptr += ADC_FRAME_HALF_WORD_SIZE;
+        frame_parsed_size++;
     }
-    /* - Rotate - */
-    for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ch++)
-        beamedge::RotateCircularBuffer<std::complex<double>>(&adc_data->_channel_data[ch], point_pos_cbf);
     adc_data->fs = fs;
     adc_data->sampling_time = (1.0 / fs) * ((double)frame_parsed_size - 1.0);
-    adc_data->signal_points = frame_parsed_size;
+    adc_data->signal_points = static_cast<int>(frame_parsed_size);
     return true;
 }

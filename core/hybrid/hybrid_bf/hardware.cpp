@@ -131,7 +131,7 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(const HybridBeamformer
                     return fail("empty CBUF channel data in block " + std::to_string(block));
                 for (const auto &sample : samples)
                 {
-                    const double value = sample.real();
+                    const double value = sample;
                     counts[ch] += 1;
                     const double delta = value - means[ch];
                     means[ch] += delta / static_cast<double>(counts[ch]);
