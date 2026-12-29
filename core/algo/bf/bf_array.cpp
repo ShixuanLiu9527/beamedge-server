@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include "config.h"
 #include "logger/check.h"
@@ -22,29 +23,44 @@ void beamedge::BeamFormingElement::UpdataTimeDelay(double target_alt, double tar
     this->time_delay = -beamedge::AltAz2PointingVector(target_alt, target_az).dot(this->position_vector) / wave_velocity;
 }
 
-void beamedge::BeamFormingElement::AddWindowForSignal()
-{
-    RUNTIME_CHECK(!this->adc_channel.empty(), "bf", "Cannot do FFT in an empty element");
-    RUNTIME_CHECK(this->element_signal_time_domain.size() > 0, "bf", "Signal is empty");
-    /* Add window */
-    beamedge::stdVector2eigenVector<Eigen::dcomplex>(this->element_signal_time_domain, &this->windowed_signal_eigen);
-    Eigen::dcomplex mean = this->windowed_signal_eigen.mean(); /* - average */
-    this->windowed_signal_eigen.array() -= mean;
-    beamedge::AddWindow<Eigen::dcomplex>(&this->windowed_signal_eigen, beamedge::WindowType::SIG_WINDOW__HAMMING);
-}
-
 bool beamedge::BeamFormingElement::RunDFT()
 {
-    this->AddWindowForSignal();
-    int N = this->windowed_signal_eigen.rows();
-    RUNTIME_CHECK(N > 0, "bf", "Failed to allocate FFTW memory (data size = 0)");
-    this->fft_manager.SetParameters(N, true);
-    if (this->element_signal_frequency_domain_eigen.rows() != N)
+    RUNTIME_CHECK(!this->adc_channel.empty(), "bf", "Cannot do FFT in an empty element");
+    const size_t N = this->element_signal_time_domain.size();
+    RUNTIME_CHECK(N > 0, "bf", "Signal is empty");
+    if (this->window_cache.size() != N)
     {
-        this->element_signal_frequency_domain_eigen.resize(N, 1);
+        this->window_cache.resize(N);
+        if (N == 1)
+        {
+            this->window_cache[0] = 1.0;
+        }
+        else
+        {
+            const double alpha0 = 25.0 / 46.0;
+            const double alpha1 = 1.0 - alpha0;
+            const double denom = static_cast<double>(N - 1);
+            for (size_t i = 0; i < N; ++i)
+                this->window_cache[i] = alpha0 - alpha1 * std::cos(2.0 * PI * static_cast<double>(i) / denom);
+        }
     }
-    this->fft_manager.DoDFT(this->windowed_signal_eigen.data(), this->element_signal_frequency_domain_eigen.data());
-    beamedge::CutTheFirstHalf(&this->element_signal_frequency_domain_eigen);
+    double mean = 0.0;
+    for (double sample : this->element_signal_time_domain)
+        mean += sample;
+    mean /= static_cast<double>(N);
+    if (!this->fft_manager)
+        this->fft_manager = std::make_unique<beamedge::FFTWManagerReal>();
+    this->fft_manager->SetPoints(N);
+    double *fft_input = this->fft_manager->InputBuffer();
+    for (size_t i = 0; i < N; ++i)
+        fft_input[i] = (this->element_signal_time_domain[i] - mean) * this->window_cache[i];
+    const std::complex<double> *fft_output = this->fft_manager->Execute();
+    const uint64_t output_points = this->fft_manager->OutputPoints();
+    if (this->element_signal_frequency_domain_eigen.rows() != static_cast<Eigen::Index>(output_points))
+        this->element_signal_frequency_domain_eigen.resize(static_cast<Eigen::Index>(output_points), 1);
+    std::memcpy(this->element_signal_frequency_domain_eigen.data(),
+                fft_output,
+                output_points * sizeof(std::complex<double>));
     return true;
 }
 
@@ -283,9 +299,9 @@ void beamedge::BeamFormingArray::GetArraySignalMatrix(Eigen::MatrixXcd *signal_m
     {
         for (uint64_t i = 0; i < element_size; i++)
         {
-            signal_matrix->row(i) = Eigen::Map<Eigen::RowVectorXcd>(
-                this->element_array[i].element_signal_time_domain.data(),
-                this->element_array[i].element_signal_time_domain.size());
+            const auto &samples = this->element_array[i].element_signal_time_domain;
+            for (uint64_t j = 0; j < samples.size(); j++)
+                (*signal_matrix)(i, j) = std::complex<double>(samples[j], 0.0);
         }
     }
     if (fs != nullptr)

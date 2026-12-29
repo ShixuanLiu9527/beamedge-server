@@ -3,7 +3,15 @@
 #include "algo/dsp/dsp.h"
 #include "logger/check.h"
 
-std::mutex beamedge::FFTWManagerComplex::fftw_mtx;
+namespace
+{
+    std::mutex g_fftw_planner_mtx;
+}
+
+std::mutex &beamedge::FFTWPlannerMutex()
+{
+    return g_fftw_planner_mtx;
+}
 
 beamedge::FFTWManagerComplex::FFTWManagerComplex()
 {
@@ -16,7 +24,7 @@ beamedge::FFTWManagerComplex::FFTWManagerComplex()
 
 beamedge::FFTWManagerComplex::~FFTWManagerComplex()
 {
-    std::unique_lock<std::mutex> lock(this->fftw_mtx); /* LOCK */
+    std::unique_lock<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
     if (this->fft_plan != nullptr)
     {
         fftw_destroy_plan(this->fft_plan);
@@ -52,7 +60,7 @@ beamedge::FFTWManagerComplex &beamedge::FFTWManagerComplex::operator=(beamedge::
 {
     if (this != &other)
     {
-        std::unique_lock<std::mutex> lock(this->fftw_mtx); /* LOCK */
+        std::unique_lock<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
 
         if (this->fft_plan != nullptr)
         {
@@ -86,7 +94,7 @@ void beamedge::FFTWManagerComplex::SetDFTDirection(bool forward)
 {
     if (this->fft_forward != forward)
     {
-        std::unique_lock<std::mutex> lock(this->fftw_mtx); /* LOCK */
+        std::unique_lock<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
         PARAM_CHECK(this->fft_input != nullptr && this->fft_output != nullptr, "dsp", " fftw_input or fftw_output is NULL.");
         /* destroy */
         if (this->fft_plan != nullptr)
@@ -109,7 +117,7 @@ void beamedge::FFTWManagerComplex::SetDFTPoints(uint64_t N)
 {
     if (this->fft_points != N && N > 0)
     {
-        std::unique_lock<std::mutex> lock(this->fftw_mtx); /* LOCK */
+        std::unique_lock<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
 
         /* free plan */
         if (this->fft_plan != nullptr)
@@ -159,6 +167,63 @@ void beamedge::FFTWManagerComplex::DoDFT(const void *input, void *output)
     std::memcpy(output,
                 this->fft_output,
                 this->fft_points * sizeof(std::complex<double>));
+}
+
+void beamedge::FFTWManagerReal::FreeBuffers() noexcept
+{
+    if (this->fft_plan != nullptr)
+    {
+        fftw_destroy_plan(this->fft_plan);
+        this->fft_plan = nullptr;
+    }
+    if (this->fft_input != nullptr)
+    {
+        fftw_free(this->fft_input);
+        this->fft_input = nullptr;
+    }
+    if (this->fft_output != nullptr)
+    {
+        fftw_free(this->fft_output);
+        this->fft_output = nullptr;
+    }
+    this->fft_points = 0;
+}
+
+beamedge::FFTWManagerReal::~FFTWManagerReal()
+{
+    std::lock_guard<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
+    this->FreeBuffers();
+}
+
+void beamedge::FFTWManagerReal::SetPoints(uint64_t N)
+{
+    PARAM_CHECK(N > 0, "dsp", " Invalid real FFT point count.");
+    if (this->fft_points == N)
+        return;
+    std::lock_guard<std::mutex> lock(beamedge::FFTWPlannerMutex()); /* LOCK */
+    this->FreeBuffers();
+    this->fft_input = static_cast<double *>(fftw_malloc(sizeof(double) * N));
+    this->fft_output = static_cast<fftw_complex *>(fftw_malloc(sizeof(fftw_complex) * (N / 2 + 1)));
+    RUNTIME_CHECK(this->fft_input != nullptr && this->fft_output != nullptr,
+                  "dsp", " Failed to allocate FFTW real memory.");
+    this->fft_plan = fftw_plan_dft_r2c_1d(static_cast<int>(N), this->fft_input, this->fft_output, FFTW_ESTIMATE);
+    RUNTIME_CHECK(this->fft_plan != nullptr, "dsp", " Failed to allocate FFTW real plan.");
+    this->fft_points = N;
+}
+
+double *beamedge::FFTWManagerReal::InputBuffer()
+{
+    PARAM_CHECK(this->fft_plan != nullptr && this->fft_input != nullptr,
+                "dsp", " Real FFT plan or input buffer is NULL.");
+    return this->fft_input;
+}
+
+const std::complex<double> *beamedge::FFTWManagerReal::Execute()
+{
+    PARAM_CHECK(this->fft_plan != nullptr && this->fft_input != nullptr && this->fft_output != nullptr,
+                "dsp", " Real FFT plan or buffers are NULL.");
+    fftw_execute(this->fft_plan);
+    return reinterpret_cast<const std::complex<double> *>(this->fft_output);
 }
 
 void beamedge::FFT(const Eigen::VectorXcd &input_data,

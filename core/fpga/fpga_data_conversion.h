@@ -98,7 +98,7 @@ namespace beamedge
     class SignalData
     {
     public:
-        std::vector<std::vector<std::complex<double>>> _channel_data; /* [ADC channel][point] */
+        std::vector<std::vector<double>> _channel_data; /* [ADC channel][point] */
         std::vector<std::string> _channel_name;                       /* channel name for each ADC address */
         double fs = 0.0, sampling_time = 0.0;
         int signal_points = 0; /* signal data point number for one channel */

@@ -24,9 +24,8 @@ namespace beamedge
     class BeamFormingElement
     {
     private:
-        FFTWManagerComplex fft_manager;
-
-        void AddWindowForSignal();
+        std::unique_ptr<FFTWManagerReal> fft_manager;
+        std::vector<double> window_cache;
 
     public:
         Eigen::Vector3d position_vector; /* [x; y; z], relative to the reference point, unit: m */
@@ -36,9 +35,8 @@ namespace beamedge
         double fs = 0.0;            /* sampling frequency for this signal, unit: Hz */
         double sampling_time = 0.0; /* sampling time for this signal, unit: sec */
 
-        std::vector<std::complex<double>> element_signal_time_domain; /* raw data */
-        Eigen::VectorXcd windowed_signal_eigen;                       /* windowed raw data */
-        Eigen::VectorXcd element_signal_frequency_domain_eigen;       /* First half in frequency domain */
+        std::vector<double> element_signal_time_domain;          /* raw real ADC data */
+        Eigen::VectorXcd element_signal_frequency_domain_eigen; /* First half in frequency domain */
 
         BeamFormingElement();
 
