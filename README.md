@@ -13,7 +13,7 @@ BeamEdge Board-side Server is the Linux server component of the BeamEdge acousti
 - **Network service** - a single TCP port for control messages and beamforming, scan and inference data.
 
 <div align="center">
-  <img src="./docs/server_structure.png" alt="BeamEdge board-side server architecture" width="700" />
+  <img src="./docs/server_structure.png" alt="BeamEdge board-side server architecture" width="750" />
 </div>
 
 Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
