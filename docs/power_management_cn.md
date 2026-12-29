@@ -8,7 +8,7 @@
 | 机制 | 端口/接口 | 作用 |
 | :--- | :--- | :--- |
 | 运行模式 | `8080` 控制命令 `set_power_mode` | 调整 worker 轮询, 扫描和推理频率. FPGA 保持供电和运行. |
-| 低功耗服务配置 | `scripts/runtime/beamedge_power_mode.sh low` | 停止, 禁用并 mask 非 server 服务, 卸载 WiFi/蓝牙模块并关闭 HDMI. 每次 server 启动和进入待机时自动应用. |
+| 低功耗服务配置 | `scripts/runtime/beamedge_power_mode.sh low` | 停止, 禁用并 mask 非 server 服务, 卸载 WiFi/蓝牙模块, 解绑 USB 主机控制器并关闭 HDMI. 每次 server 启动和进入待机时自动应用. |
 | 待机模式 | `8081` 升级服务命令 | 关闭 FPGA/采样板电源, 停止 server, 卸载 `xdma`, 移除 PCIe endpoint, 并将 SoC 置入可逆的低功耗状态. |
 
 运行模式, 低功耗服务配置和待机模式是相互独立的机制.
@@ -79,6 +79,11 @@ developer 模式的修改是临时的, 下一次 server 启动, 进入待机或�
 - 停止, 禁用并 mask `rpcbind`, `nfs-blkmap`, `triggerhappy` 和 `kerneloops`;
 - 使用 `rfkill` 关闭 WiFi/蓝牙射频, 并通过 NetworkManager 关闭 WiFi;
 - 卸载 `8723du` 和 `rtk_btusb` 内核模块;
+- 解绑未使用的 USB 主机控制器 (`ehci-platform` 下的 `fd800000.usb` 和
+  `fd880000.usb`, `ohci-platform` 下的 `fd840000.usb` 和 `fd8c0000.usb`,
+  `dwc3-of-simple` 下的 `usbhost` 和 `usbdrd`), 因为板子只使用以太网和
+  FPGA PCIe endpoint; `rockchip-usb2phy` 保持绑定以便 `developer` 模式重新绑定
+  控制器, USB 5V 稳压器仍由板级设备树保持开启;
 - 解绑未使用的 HDMI 控制器 (`fe0a0000.hdmi`/`dwhdmi-rockchip`),
   因为板子只使用串口终端;
 - 将 systemd 默认 target 设为 `multi-user.target`;
@@ -90,12 +95,14 @@ developer 模式的修改是临时的, 下一次 server 启动, 进入待机或�
 
 ### 3.2 `developer` 模式
 
-`developer` 临时加载 WiFi/蓝牙模块并恢复选定服务:
+`developer` 会为 USB 相关 target 临时重新绑定 USB 主机控制器, 加载 WiFi/蓝牙模块
+并恢复选定服务:
 
-- `wifi`: 加载 `8723du`, 解除 WiFi rfkill, 启动 `wpa_supplicant.service` 并打开
-  NetworkManager WiFi;
-- `bluetooth`: 加载 `rtk_btusb`, 解除蓝牙 rfkill, 启动 `bluetooth.service` 和
-  `blueman-mechanism.service`;
+- `wifi`: 重新绑定 USB 主机控制器, 加载 `8723du`, 解除 WiFi rfkill, 启动
+  `wpa_supplicant.service` 并打开 NetworkManager WiFi;
+- `bluetooth`: 重新绑定 USB 主机控制器, 加载 `rtk_btusb`, 解除蓝牙 rfkill, 启动
+  `bluetooth.service` 和 `blueman-mechanism.service`;
+- `usb`: 重新绑定 USB 主机控制器并启动 `usbdevice.service`;
 - 可用 target: `all`, `lightdm`, `getty`, `bluetooth`, `wifi`, `cups`, `avahi`,
   `modemmanager`, `rpcbind`, `nfs`, `triggerhappy`, `kerneloops`, `vsftpd`,
   `ssh`, `ntp`, `cron`, `syslog`, `unattended`, `snapd`, `accounts`, `usb`,
@@ -103,7 +110,8 @@ developer 模式的修改是临时的, 下一次 server 启动, 进入待机或�
 - 不带参数时等同于 `all`, 恢复以上全部 target.
 
 `developer` 修改仅在当前运行期有效; 下一次 server 启动, 进入待机或重启后恢复
-`low` 配置. `status` 输出服务单元和射频状态.
+`low` 配置, 包括重新解绑 USB 主机控制器. `status` 输出服务单元, USB 主机控制器和
+射频状态.
 
 ## 4. FPGA 与 SoC 待机模式 (端口 8081)
 
@@ -142,13 +150,14 @@ FPGA 电源由 GPIO0_A5 控制, 设备树将其暴露为
   - DMC devfreq governor 设为 `powersave` (RK3568 最低 324 MHz);
   - 解绑 NPU 驱动以关闭 `pd_npu` 电源域;
   - 解绑 HDMI 控制器 (`pd_vo` 关闭);
-  - 卸载 `8723du` 和 `rtk_btusb` 模块.
+  - 卸载 `8723du` 和 `rtk_btusb` 模块并解绑 USB 主机控制器,
+    `rockchip-usb2phy` 保持绑定.
 - `exit_standby`: 恢复保存的 CPU/DMC governor 和 NPU 驱动绑定, 将 GPIO 拉高,
   等待 FPGA 配置完成, 重新扫描 PCIe 以重新枚举 endpoint 并分配 BAR, 启动
   `beamedge-server` (由其重新加载 `xdma`), 等待 `/dev/xdma0_user` 和 `8080`
-  端口就绪. WiFi/蓝牙模块和其他所有非 server 服务保持禁用, 直到通过
-  `beamedge_power_mode.sh developer` 显式加载/启动; HDMI 因板子仅使用串口终端而
-  保持解绑.
+  端口就绪. WiFi/蓝牙模块, USB 主机控制器和其他所有非 server 服务保持禁用, 直到
+  通过 `beamedge_power_mode.sh developer` 显式加载/启动/绑定; HDMI 因板子仅使用
+  串口终端而保持解绑.
 - `restart_fpga`: 依次执行 `enter_standby` 和 `exit_standby` 流程.
 - 状态切换在 updater 后台异步执行. 命令立即返回 `state` 为
   `entering_standby`, `exiting_standby` 或 `restarting_fpga`; 客户端轮询
