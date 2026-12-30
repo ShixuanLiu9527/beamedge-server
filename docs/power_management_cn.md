@@ -24,7 +24,7 @@
 
 | 档位 | CBUF/算法轮询上限 | 扫描更新上限 | 推理触发上限 |
 | :--- | ---: | ---: | ---: |
-| `performance` | 100 Hz | 60 Hz | 10 Hz |
+| `performance` | 100 Hz | 80 Hz | 10 Hz |
 | `balanced` | 50 Hz | 30 Hz | 5 Hz |
 | `low_power` | 20 Hz | 10 Hz | 1 Hz |
 

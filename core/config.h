@@ -61,7 +61,7 @@
 #define MAX_SCANNING_POINTS_IN_HALF 10000   /* Upper bound to avoid unreasonable scan grid memory/time */
 #define MIN_SCANNING_ALTITUDE_DEG 1.0       /* Inclusive lower bound of scanning altitude (deg) */
 #define DEFAULT_SCANNING_ALTITUDE_MIN 15.0  /* Minium altitude angle for scanning */
-#define SCAN_MAX_RATE_HZ 60                 /* Max scan update rate (snapshot capture + power map), Hz */
+#define SCAN_MAX_RATE_HZ 80                 /* Max scan update rate (snapshot capture + power map), Hz */
 #define SCAN_MAX_WORKER_CHUNKS 2            /* Max worker chunks per scan; leaves pool capacity for main BF */
 #define INFERENCE_MAX_RATE_HZ 10            /* Max inference trigger rate, Hz */
 #define POLL_MAX_RATE_HZ 100                /* Max CBUF/DMA status polling rate, Hz */
