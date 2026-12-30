@@ -47,7 +47,7 @@ Related project: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
 
 Processing pipeline:
 
-1. **Acquisition** - the circular-buffer thread reads a fixed-size multi-channel frame from the FPGA and converts it to `SignalData` (16 ADC channels).
+1. **Acquisition** - the circular-buffer thread reads a fixed-size multi-channel frame from the FPGA and converts it to `MultiSignal` (16 ADC channels).
 2. **Beamforming** - `BeamFormingEngine` ingests the frame, updates the spatial covariance matrix, computes per-frequency weights and snapshots the expected FIR response; a dedicated FIR worker solves coefficients asynchronously from the latest pending job.
 3. **Hardware feedback** - pre-delay values and FIR coefficients are written back to the FPGA, with FIR solve/upload decoupled from weight calculation.
 4. **Inference** - beamformed result frames feed the feature extractor and RKNN model; tensors are published when ready and rate-limited.

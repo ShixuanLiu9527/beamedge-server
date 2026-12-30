@@ -240,10 +240,10 @@ void beamedge::BeamFormingArray::UpdateTimeDelay(double target_alt, double targe
     }
 }
 
-void beamedge::BeamFormingArray::InputElementSignal(beamedge::SignalData &&adc_data)
+void beamedge::BeamFormingArray::InputElementSignal(beamedge::MultiSignal &&adc_data)
 {
     RUNTIME_CHECK(!this->element_array.empty(), "bf", "Cannot input signal to an empty array.");
-    RUNTIME_CHECK(adc_data._channel_data.size() == this->element_array.size(),
+    RUNTIME_CHECK(adc_data.channels.size() == this->element_array.size(),
                   "bf", " Signal channel count & array element count mismatch.");
 
     this->fs = adc_data.fs;
@@ -252,7 +252,7 @@ void beamedge::BeamFormingArray::InputElementSignal(beamedge::SignalData &&adc_d
     for (size_t i = 0; i < this->element_array.size(); i++)
     {
         /* element i <-> ADC channel i (sorted at load), so buffers can be handed off by index. */
-        adc_data._channel_data[i].swap(this->element_array[i].time_domain);
+        adc_data.channels[i].swap(this->element_array[i].time_domain);
         this->element_array[i].fs = adc_data.fs;
         this->element_array[i].sampling_time = adc_data.sampling_time;
     }

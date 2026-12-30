@@ -14,7 +14,7 @@
 
 namespace beamedge
 {
-    class SignalData;
+    class MultiSignal;
 
     /**
      * @brief One beam forming element.
@@ -188,7 +188,7 @@ namespace beamedge
          *
          * @param adc_data adc data (channel buffers are moved out)
          */
-        void InputElementSignal(SignalData &&adc_data);
+        void InputElementSignal(MultiSignal &&adc_data);
 
         /**
          * @brief Calculate steering vector.

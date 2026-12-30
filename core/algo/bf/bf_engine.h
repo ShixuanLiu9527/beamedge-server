@@ -282,7 +282,7 @@ namespace beamedge
          * @note Will not update covariance matrix.
          * @note Takes ownership of the channel buffers (zero-copy).
          */
-        void InputSignal(SignalData &&signal);
+        void InputSignal(MultiSignal &&signal);
 
         /* STEP 3: UPDATE COVARIANCE MATRIX */
 

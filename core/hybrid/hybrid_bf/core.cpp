@@ -124,6 +124,24 @@ void beamedge::HybridBeamformer::UpdateCbufPollInterval()
     this->cbuf_cycle_us.store(std::max(mode_interval_us, refresh_interval_us));
 }
 
+beamedge::MultiSignal beamedge::HybridBeamformer::AcquireSignalBuffer()
+{
+    std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+    if (this->signal_buffer_pool.empty())
+        return MultiSignal();
+    MultiSignal signal = std::move(this->signal_buffer_pool.back());
+    this->signal_buffer_pool.pop_back();
+    return signal;
+}
+
+void beamedge::HybridBeamformer::ReleaseSignalBuffer(MultiSignal &&signal)
+{
+    std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
+    /* Keep a small reuse pool; extra blocks are simply released. */
+    if (this->signal_buffer_pool.size() < 2)
+        this->signal_buffer_pool.push_back(std::move(signal));
+}
+
 bool beamedge::HybridBeamformer::SetPowerMode(PowerMode mode)
 {
     int cbuf_hz = POLL_MAX_RATE_HZ;
@@ -616,6 +634,7 @@ bool beamedge::HybridBeamformer::stop()
     {
         std::lock_guard<std::mutex> lock(this->mut_queue); /* LOCK */
         this->array_signals.clear();
+        this->signal_buffer_pool.clear();
     }
     {
         std::lock_guard<std::mutex> lock(this->mut_inference_wait); /* LOCK */

@@ -106,6 +106,10 @@ namespace beamedge
         /** @brief Restore FPGA IPs from the idle low-power state and resume acquisition. */
         bool ResumeFpgaFromIdle();
 
+        /** @brief Reuse CBUF block buffers between acquisition and algorithm threads. */
+        MultiSignal AcquireSignalBuffer();
+        void ReleaseSignalBuffer(MultiSignal &&signal);
+
         /* Thread parameters */
         std::mutex mut; /* Global mutex lock */
 
@@ -134,7 +138,8 @@ namespace beamedge
         /* Circular buffer interrupt */
         std::mutex mut_queue;                           /* Array signal queue mutex */
         std::condition_variable algorithm_cv;           /* Algorithm interrupt condition var, [controlled by mut_queue] */
-        std::deque<SignalData> array_signals;           /* Array signal queue, [controlled by mut_queue] */
+        std::deque<MultiSignal> array_signals;           /* Array signal queue, [controlled by mut_queue] */
+        std::vector<MultiSignal> signal_buffer_pool;     /* Recycled CBUF block buffers, [controlled by mut_queue] */
         std::mutex mut_alg;                             /* Algorithm mutex lock (bf/fir/hw_fs) */
         std::unique_ptr<BeamFormingEngine> bf;          /* Beam forming engine, [controlled by mut_alg] (can be only used in thread_algorithm) */
         std::shared_ptr<ThreadPool> shared_thread_pool; /* One pool for all bf/scan/fir/array parallel work, oversubscribed to 2 x core count */
