@@ -48,7 +48,7 @@ bool beamedge::FPGA_API__ADC__ResetADC(beamedge::FPGAController *controller)
 /* ----------------------------------------------------------------------------- */
 
 bool beamedge::FPGA_API__CBUF__ReadCircularBuffer(beamedge::FPGAController *controller,
-                                               beamedge::SignalData *signal)
+                                               beamedge::MultiSignal *signal)
 {
     PARAM_CHECK(controller->ConfigDone(), "fpga", "FPGA Controller not configured in advance.");
     RUNTIME_CHECK(controller->dev__circular_buffer.Refreshed(), "fpga", "Circular buffer not refreshed.");

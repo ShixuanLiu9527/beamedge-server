@@ -49,7 +49,7 @@ namespace beamedge
      * @throw std::runtime_error.
      */
     bool FPGA_API__CBUF__ReadCircularBuffer(FPGAController *controller,
-                                            SignalData *signal);
+                                            MultiSignal *signal);
 
     /** @brief Reset Circular Buffer. */
     bool FPGA_API__CBUF__ResetCircularBuffer(FPGAController *controller);

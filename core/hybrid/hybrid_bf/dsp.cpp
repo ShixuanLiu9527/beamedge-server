@@ -164,7 +164,6 @@ void beamedge::HybridBeamformer::thread_inference()
 
 void beamedge::HybridBeamformer::thread_algorithm()
 {
-    beamedge::SignalData signal;
     const bool bypass_beamforming = this->bf != nullptr && this->bf->BypassBeamforming();
     /* Scan snapshot throttle: first capture happens immediately, then the current power mode's cadence. */
     int scan_rate_hz = std::max(1, this->power_scan_max_hz.load());
@@ -175,6 +174,7 @@ void beamedge::HybridBeamformer::thread_algorithm()
 #endif
     while (this->system_run.load())
     {
+        beamedge::MultiSignal signal;
         /* Wait for queued data; keep only the newest block if acquisition has run ahead. */
         {
             std::unique_lock<std::mutex> lock(this->mut_queue); /* LOCK */
@@ -269,8 +269,8 @@ void beamedge::HybridBeamformer::thread_algorithm()
         catch (const std::exception &e)
         {
             HYBRID_LOG(V_ERROR) << "Error in [HybridBeamformer::thread_algorithm] " << e.what();
-            continue;
         }
+        this->ReleaseSignalBuffer(std::move(signal));
     }
 }
 

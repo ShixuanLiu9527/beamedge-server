@@ -91,28 +91,18 @@ namespace beamedge
         ADC_CHANNEL_NAME__B5, ADC_CHANNEL_NAME__B6, ADC_CHANNEL_NAME__B7, ADC_CHANNEL_NAME__B8}; /* addr in one frame: [0, 1, 2, ...], corresponding channel: [A1, A2, ...] */
 
     /**
-     * @brief Multi-channel signal data.
+     * @brief Multi-channel signal data for one CBUF block.
      *
-     * @note _channel_data[i] always corresponds to ADC channel i (A1..A8, B1..B8).
+     * @note channels[i] always corresponds to ADC channel i (A1..A8, B1..B8).
      */
-    class SignalData
+    struct MultiSignal
     {
-    public:
-        std::vector<std::vector<double>> _channel_data; /* [ADC channel][point] */
-        std::vector<std::string> _channel_name;                       /* channel name for each ADC address */
+        std::vector<std::vector<double>> channels; /* [ADC channel][point] */
         double fs = 0.0, sampling_time = 0.0;
         int signal_points = 0; /* signal data point number for one channel */
 
-        SignalData();
-
-        /**
-         * @brief Save all data to CSV file.
-         *
-         * @param output_file output file name.
-         *
-         * @throw std::runtime_error
-         */
-        void ToCSV(const std::string &output_file);
+        /** @brief Save all data to CSV file (debug helper). */
+        void ToCSV(const std::string &output_file) const;
     };
 
     /**
@@ -143,7 +133,7 @@ namespace beamedge
      * @retval false: failed.
      */
     bool FPGACircularBuffer2Frames(AlignedBufferDMA *buffer,
-                                   SignalData *adc_data,
+                                   MultiSignal *adc_data,
                                    double fs,
                                    double v_scale,
                                    uint32_t point_pos_cbf);

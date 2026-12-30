@@ -176,7 +176,7 @@ int beamedge::BeamFormingEngine::ElementCount() const
     return this->array.size();
 }
 
-void beamedge::BeamFormingEngine::InputSignal(beamedge::SignalData &&signal)
+void beamedge::BeamFormingEngine::InputSignal(beamedge::MultiSignal &&signal)
 {
     RUNTIME_CHECK(this->ConfigDone(), "bf", "Config not complete");
     const double signal_fs = signal.fs;

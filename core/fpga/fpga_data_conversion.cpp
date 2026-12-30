@@ -5,14 +5,10 @@
 #include "misc/file_processing.h"
 #include "logger/check.h"
 
-beamedge::SignalData::SignalData()
+void beamedge::MultiSignal::ToCSV(const std::string &output_file) const
 {
-    this->_channel_name = beamedge::ADC_CHANNEL_ADDR_MAP;
-}
-
-void beamedge::SignalData::ToCSV(const std::string &output_file)
-{
-    PARAM_CHECK(!(this->_channel_data.empty() || this->_channel_name.empty()), "fpga", " No channel data to export.");
+    PARAM_CHECK(!this->channels.empty(), "fpga", " No channel data to export.");
+    RUNTIME_CHECK(this->channels.size() <= beamedge::ADC_CHANNEL_ADDR_MAP.size(), "fpga", " Too many channels to export.");
     std::string dir;
     beamedge::SplitFile(output_file, &dir, nullptr, nullptr);
     if (!beamedge::PathExist(dir))
@@ -21,12 +17,12 @@ void beamedge::SignalData::ToCSV(const std::string &output_file)
     }
     std::ofstream file(output_file);
     RUNTIME_CHECK(file.is_open(), "fpga", " Cannot open output file: " + output_file);
-    uint64_t channel_number = this->_channel_data.size();
+    uint64_t channel_number = this->channels.size();
     /* First line: time, ch1, ch2, ..., chN */
     file << "time,";
     for (size_t i = 0; i < channel_number; ++i)
     {
-        file << this->_channel_name[i];
+        file << beamedge::ADC_CHANNEL_ADDR_MAP[i];
         if (i != channel_number - 1)
         {
             file << ",";
@@ -40,7 +36,7 @@ void beamedge::SignalData::ToCSV(const std::string &output_file)
         file << ",";
         for (size_t channel = 0; channel < channel_number; ++channel)
         {
-            file << this->_channel_data[channel][point];
+            file << this->channels[channel][point];
 
             if (channel != channel_number - 1)
             {
@@ -53,20 +49,20 @@ void beamedge::SignalData::ToCSV(const std::string &output_file)
     file.close();
 }
 
-bool beamedge::FPGACircularBuffer2Frames(beamedge::AlignedBufferDMA *buffer, beamedge::SignalData *adc_data, double fs, double v_scale, uint32_t point_pos_cbf)
+bool beamedge::FPGACircularBuffer2Frames(beamedge::AlignedBufferDMA *buffer, beamedge::MultiSignal *adc_data, double fs, double v_scale, uint32_t point_pos_cbf)
 {
     PARAM_CHECK(buffer->is_allocated(), "fpga", " Buffer is empty.");
     const uint16_t *raw_buffer_data = buffer->as<const uint16_t>();
     ssize_t vector_size = static_cast<ssize_t>(buffer->size() / sizeof(uint16_t)), frame_parsed_size = 0;
     uint32_t header_ptr = 0, tailer_ptr = ADC_FRAME_HALF_WORD_SIZE - 2;
-    adc_data->_channel_data.clear();
-    adc_data->_channel_data.resize(ADC_CHANNEL_NUMBER);
-    /* ADC samples are real; size channel buffers once instead of growing them. */
+    if (adc_data->channels.size() != ADC_CHANNEL_NUMBER)
+        adc_data->channels.resize(ADC_CHANNEL_NUMBER);
+    /* ADC samples are real; assign reuses existing channel capacities. */
     const uint32_t frame_count = vector_size >= static_cast<ssize_t>(ADC_FRAME_HALF_WORD_SIZE)
                                      ? static_cast<uint32_t>((vector_size - ADC_FRAME_HALF_WORD_SIZE) / ADC_FRAME_HALF_WORD_SIZE + 1)
                                      : 0U;
     for (uint32_t i = 0; i < ADC_CHANNEL_NUMBER; i++)
-        adc_data->_channel_data[i].assign(frame_count, 0.0);
+        adc_data->channels[i].assign(frame_count, 0.0);
     /* Apply the same cyclic shift as RotateCircularBuffer() while filling. */
     const uint32_t shift = (frame_count > 0 && point_pos_cbf < frame_count - 1) ? point_pos_cbf + 1 : 0U;
     for (uint32_t frame = 0; frame < frame_count; ++frame)
@@ -78,7 +74,7 @@ bool beamedge::FPGACircularBuffer2Frames(beamedge::AlignedBufferDMA *buffer, bea
         RUNTIME_CHECK(IS_FRAME_HEADER(header_l, header_h) && IS_FRAME_TAILER(tailer_l, tailer_h), "fpga", " Error memory data.");
         const uint32_t dest = (frame + frame_count - shift) % frame_count;
         for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ch++)
-            adc_data->_channel_data[ch][dest] =
+            adc_data->channels[ch][dest] =
                 beamedge::q15_adc_u16_to_real(raw_buffer_data[header_ptr + ch + 2], v_scale);
         header_ptr += ADC_FRAME_HALF_WORD_SIZE;
         tailer_ptr += ADC_FRAME_HALF_WORD_SIZE;

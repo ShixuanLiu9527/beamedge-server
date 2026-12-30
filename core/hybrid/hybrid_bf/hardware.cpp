@@ -98,7 +98,7 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(const HybridBeamformer
         std::vector<uint64_t> counts(ADC_CHANNEL_NUMBER, 0);
         for (int block = 0; block < MIC_HEALTH_CBUF_BLOCKS; ++block)
         {
-            SignalData signal;
+            MultiSignal signal;
             bool refreshed = false;
             bool read_ok = false;
             {
@@ -122,11 +122,11 @@ bool beamedge::HybridBeamformer::RunMicrophoneHealthCheck(const HybridBeamformer
                 return fail("timeout waiting for CBUF block " + std::to_string(block));
             if (!read_ok)
                 return fail("failed to read CBUF block " + std::to_string(block));
-            if (signal._channel_data.size() < ADC_CHANNEL_NUMBER)
+            if (signal.channels.size() < ADC_CHANNEL_NUMBER)
                 return fail("short CBUF channel data in block " + std::to_string(block));
             for (uint32_t ch = 0; ch < ADC_CHANNEL_NUMBER; ++ch)
             {
-                const auto &samples = signal._channel_data[ch];
+                const auto &samples = signal.channels[ch];
                 if (samples.empty())
                     return fail("empty CBUF channel data in block " + std::to_string(block));
                 for (const auto &sample : samples)

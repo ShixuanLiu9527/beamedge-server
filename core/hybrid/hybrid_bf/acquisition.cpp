@@ -246,7 +246,7 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
             continue;
         }
         /* - Read circular buffer - */
-        beamedge::SignalData multi_channel_signal; /* signal data (from circular buffer) */
+        beamedge::MultiSignal multi_channel_signal = this->AcquireSignalBuffer();
         bool read_attempted = false;
         bool read_ok = false;
         try
@@ -277,6 +277,10 @@ void beamedge::HybridBeamformer::thread_listen_and_read_cbuf()
                     this->array_signals.pop_front();
             }
             this->algorithm_cv.notify_all();
+        }
+        else
+        {
+            this->ReleaseSignalBuffer(std::move(multi_channel_signal));
         }
         /* Let the circular-buffer reset settle before polling for the next block. */
         std::this_thread::sleep_for(std::chrono::microseconds(this->cbuf_cycle_us.load()));
