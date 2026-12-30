@@ -47,7 +47,7 @@ namespace beamedge
         int frequency_count = 0;       /* Number of scan band bins */
         int fft_bin_count = 0;         /* Total one-sided FFT bin count, N / 2 + 1 */
         double fs = 0.0;               /* Sampling frequency at snapshot time */
-        double alpha = 0.0;            /* Covariance EWMA coefficient */
+        double alpha = 0.0;            /* Scan power EWMA coefficient (window = element count M) */
         double alpha_1 = 0.0;          /* 1 - alpha */
         double adjacent = 0.0;         /* Frequency-smoothing center weight */
         double adjacent_1 = 0.0;       /* Frequency-smoothing side weight */

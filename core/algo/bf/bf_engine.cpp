@@ -595,8 +595,10 @@ bool beamedge::BeamFormingEngine::SnapshotScanSpectrum(ScanSpectrumSnapshot *sna
     snapshot->frequency_count = f_hi - f_lo + 1;
     snapshot->fft_bin_count = f_total;
     snapshot->fs = this->fs;
-    snapshot->alpha = this->exp_weighed_moving_average_index;
-    snapshot->alpha_1 = this->exp_weighed_moving_average_index_1;
+    /* Scan power uses its own EWMA window equal to the element count M. */
+    const double scan_alpha = 2.0 / (static_cast<double>(this->array.size()) + 1.0);
+    snapshot->alpha = scan_alpha;
+    snapshot->alpha_1 = 1.0 - scan_alpha;
     snapshot->adjacent = this->adjacent_freq_average_index;
     snapshot->adjacent_1 = this->adjacent_freq_average_index_1;
     snapshot->epoch = this->signal_update_epoch;
