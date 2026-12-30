@@ -253,11 +253,15 @@ start_server()
 
 enter_soc_low_power()
 {
-    local cpu_gov dmc_gov npu_gov npu_bound=0 tmp
+    local cpu_gov dmc_gov npu_gov npu_bound=0 tmp cpu online_path
+    local cpu1_online="" cpu2_online="" cpu3_online=""
     if [ ! -f "${SOC_STATE_FILE}" ]; then
         cpu_gov="$(cat "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null || true)"
         dmc_gov="$(cat /sys/class/devfreq/dmc/governor 2>/dev/null || true)"
         npu_gov="$(cat /sys/class/devfreq/fde40000.npu/governor 2>/dev/null || true)"
+        cpu1_online="$(cat /sys/devices/system/cpu/cpu1/online 2>/dev/null || true)"
+        cpu2_online="$(cat /sys/devices/system/cpu/cpu2/online 2>/dev/null || true)"
+        cpu3_online="$(cat /sys/devices/system/cpu/cpu3/online 2>/dev/null || true)"
         [ -e /sys/bus/platform/devices/fde40000.npu/driver ] && npu_bound=1
         mkdir -p "$(dirname "${SOC_STATE_FILE}")" 2>/dev/null || true
         tmp="${SOC_STATE_FILE}.tmp"
@@ -266,6 +270,9 @@ SOC_CPU_GOV=${cpu_gov}
 SOC_DMC_GOV=${dmc_gov}
 SOC_NPU_GOV=${npu_gov}
 SOC_NPU_BOUND=${npu_bound}
+SOC_CPU1_ONLINE=${cpu1_online}
+SOC_CPU2_ONLINE=${cpu2_online}
+SOC_CPU3_ONLINE=${cpu3_online}
 EOF
         then
             mv -f "${tmp}" "${SOC_STATE_FILE}" || rm -f "${tmp}"
@@ -315,6 +322,17 @@ EOF
     if [ -d /sys/module/rtk_btusb ]; then
         rmmod rtk_btusb 2>/dev/null || err "failed to unload rtk_btusb"
     fi
+    # Leave only CPU0 online for the always-on updater and network stack.
+    for cpu in 1 2 3; do
+        online_path="/sys/devices/system/cpu/cpu${cpu}/online"
+        if [ -e "${online_path}" ] && [ "$(cat "${online_path}" 2>/dev/null || true)" = "1" ]; then
+            if echo 0 > "${online_path}" 2>/dev/null; then
+                log "CPU${cpu} offlined"
+            else
+                err "failed to offline CPU${cpu}"
+            fi
+        fi
+    done
     log "SoC low-power state applied"
     return 0
 }
@@ -325,14 +343,36 @@ exit_soc_low_power()
         return 0
     fi
     local key value cpu_gov="" dmc_gov="" npu_gov="" npu_bound=0
+    local cpu1_online="" cpu2_online="" cpu3_online=""
+    local cpu online_path online_value
     while IFS='=' read -r key value; do
         case "${key}" in
             SOC_CPU_GOV) cpu_gov="${value}" ;;
             SOC_DMC_GOV) dmc_gov="${value}" ;;
             SOC_NPU_GOV) npu_gov="${value}" ;;
             SOC_NPU_BOUND) npu_bound="${value}" ;;
+            SOC_CPU1_ONLINE) cpu1_online="${value}" ;;
+            SOC_CPU2_ONLINE) cpu2_online="${value}" ;;
+            SOC_CPU3_ONLINE) cpu3_online="${value}" ;;
         esac
     done < "${SOC_STATE_FILE}"
+
+    for cpu in 1 2 3; do
+        case "${cpu}" in
+            1) online_value="${cpu1_online}" ;;
+            2) online_value="${cpu2_online}" ;;
+            3) online_value="${cpu3_online}" ;;
+        esac
+        online_path="/sys/devices/system/cpu/cpu${cpu}/online"
+        if [ "${online_value}" = "1" ] && [ -w "${online_path}" ] &&
+           [ "$(cat "${online_path}" 2>/dev/null || true)" = "0" ]; then
+            if echo 1 > "${online_path}" 2>/dev/null; then
+                log "CPU${cpu} restored online"
+            else
+                err "failed to restore online CPU${cpu}"
+            fi
+        fi
+    done
 
     if [ -n "${cpu_gov}" ] && [ -w "${CPU_CPUFREQ_DIR}/scaling_governor" ]; then
         echo "${cpu_gov}" > "${CPU_CPUFREQ_DIR}/scaling_governor" 2>/dev/null || \
