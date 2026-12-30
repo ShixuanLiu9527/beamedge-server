@@ -26,7 +26,7 @@ Response `params`: `{"mode":"<applied profile>"}`.
 
 | Profile | CBUF/algorithm poll cap | Scan update cap | Inference trigger cap |
 | :--- | ---: | ---: | ---: |
-| `performance` | 100 Hz | 60 Hz | 10 Hz |
+| `performance` | 100 Hz | 80 Hz | 10 Hz |
 | `balanced` | 50 Hz | 30 Hz | 5 Hz |
 | `low_power` | 20 Hz | 10 Hz | 1 Hz |
 
@@ -162,8 +162,10 @@ Status fields (all values are strings):
   - NPU driver unbound to power down `pd_npu`;
   - HDMI controller unbound (`pd_vo` off);
   - `8723du` and `rtk_btusb` modules unloaded and USB host controllers
-    unbound; `rockchip-usb2phy` remains bound.
-- `exit_standby`: restores saved CPU/DMC governors and NPU driver binding,
+    unbound; `rockchip-usb2phy` remains bound;
+  - CPUs 1-3 offlined, leaving only CPU0 online for the updater and network.
+- `exit_standby`: restores the saved CPU online state, CPU/DMC governors and
+  NPU driver binding,
   drives the GPIO high, waits for FPGA configuration, rescans PCIe to
   re-enumerate the endpoint and assign BARs, starts `beamedge-server` (which
   reloads `xdma`) and waits for `/dev/xdma0_user` and port `8080`.

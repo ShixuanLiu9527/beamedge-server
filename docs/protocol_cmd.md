@@ -431,7 +431,7 @@ Sets the CBF scan amplitude taper. `chebyshev` uses a Dolph-Chebyshev window map
 
 Response `params`: none.
 
-Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to the active running-mode scan rate (`performance` 60 Hz, `balanced` 30 Hz, `low_power` 10 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
+Updates scan grid and frequency weighting options using the current `wave_velocity` and enables CBF `SCAN_DATA` push. Scanning always uses CBF; `algorithm` is ignored. Scan runs independently from the main beamformer: if the acquisition pipeline is stopped, it starts in scan-only mode without computing main BF weights or publishing `BF_DATA`; if the main beamformer is running, both continue. Frequency weighting is applied per in-band FFT bin to CBF scan power; `"Z"` means no frequency weighting. CBF scan mode uses the taper selected by `change_scan_taper`. Scan frames are rate-limited to the active running-mode scan rate (`performance` 80 Hz, `balanced` 30 Hz, `low_power` 10 Hz). Errors: `3` invalid parameters; `6` scan options or scan start failed.
 
 ##### `disable_scan`
 
@@ -594,7 +594,7 @@ spl_dB = min_power_mdb / 1000
 - Scan values are band-limited dB SPL using the array `sensitivity-at-1kHz-dB` and `op-amp-gain`, with the frequency weighting selected by `enable_scan` (`Z` = unweighted, `A` or `B`); see [ADC Voltage to SPL](adc_voltage_to_spl.md) for the full conversion formula and client-side conversion.
 - After restoring `spl_dB`, convert to linear as needed: `linear_power = 10^(spl_dB / 10)` for linear power / squared-pressure ratio, or `p_ratio = 10^(spl_dB / 20)` (`p_pa = 20e-6 * p_ratio`) for linear pressure amplitude. Do not apply `10^(raw / ...)` directly to the normalized `raw` values.
 - Frame header `sequence` increments for each scan frame.
-- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited by the active running-mode scan rate (at most `SCAN_MAX_RATE_HZ`, 60 Hz).
+- Frames are pushed while scan is enabled by `enable_scan` and a control client session is attached; `disable_scan` stops the push. The average push rate is limited by the active running-mode scan rate (at most `SCAN_MAX_RATE_HZ`, 80 Hz).
 
 ## 7. INFERENCE_DATA
 

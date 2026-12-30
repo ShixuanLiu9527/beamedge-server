@@ -24,7 +24,7 @@
 
 | 档位 | CBUF/算法轮询上限 | 扫描更新上限 | 推理触发上限 |
 | :--- | ---: | ---: | ---: |
-| `performance` | 100 Hz | 60 Hz | 10 Hz |
+| `performance` | 100 Hz | 80 Hz | 10 Hz |
 | `balanced` | 50 Hz | 30 Hz | 5 Hz |
 | `low_power` | 20 Hz | 10 Hz | 1 Hz |
 
@@ -151,8 +151,10 @@ FPGA 电源由 GPIO0_A5 控制, 设备树将其暴露为
   - 解绑 NPU 驱动以关闭 `pd_npu` 电源域;
   - 解绑 HDMI 控制器 (`pd_vo` 关闭);
   - 卸载 `8723du` 和 `rtk_btusb` 模块并解绑 USB 主机控制器,
-    `rockchip-usb2phy` 保持绑定.
-- `exit_standby`: 恢复保存的 CPU/DMC governor 和 NPU 驱动绑定, 将 GPIO 拉高,
+    `rockchip-usb2phy` 保持绑定;
+  - 将 CPU1-3 离线, 只保留 CPU0 运行 updater 和网络.
+- `exit_standby`: 恢复保存的 CPU 在线状态, CPU/DMC governor 和 NPU 驱动绑定,
+  将 GPIO 拉高,
   等待 FPGA 配置完成, 重新扫描 PCIe 以重新枚举 endpoint 并分配 BAR, 启动
   `beamedge-server` (由其重新加载 `xdma`), 等待 `/dev/xdma0_user` 和 `8080`
   端口就绪. WiFi/蓝牙模块, USB 主机控制器和其他所有非 server 服务保持禁用, 直到
