@@ -13,7 +13,7 @@ BeamEdge 板端服务器是 BeamEdge 声学波束形成与识别一体化平台�
 - **网络服务** - 单端口 TCP 提供控制消息与波束形成, 扫描, 推理数据.
 
 <div align="center">
-  <img src="server_structure.png" alt="BeamEdge 板端服务器架构" width="700" />
+  <img src="server_structure.png" alt="BeamEdge 板端服务器架构" width="800" />
 </div>
 
 相关仓库: [beamedge](https://github.com/ShixuanLiu9527/beamedge.git)
